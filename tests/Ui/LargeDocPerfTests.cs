@@ -36,12 +36,15 @@ internal static class LargeDocPerfTests
         }
         void Check(bool ok, string name) { if (!ok) throw new Exception(name); Console.WriteLine("PASS: " + name); }
 
-        Scenario(Check, Pump, Settle, Wait, tabs: false);
-        Scenario(Check, Pump, Settle, Wait, tabs: true);
+        var plain = Scenario(Check, Pump, Settle, Wait, tabs: false);
+        var tabbed = Scenario(Check, Pump, Settle, Wait, tabs: true);
+        // The tab path builds its runs through its own text source; the styling must match the stock path.
+        Check(plain.Count > 0 && plain.SequenceEqual(tabbed),
+            "a document with tabs gets the same syntax styling as one without (" + string.Join(", ", tabbed) + ")");
         Console.WriteLine("All large-document performance tests passed.");
     }
 
-    static void Scenario(Action<bool, string> Check, Action Pump, Action Settle, Action<Task> Wait, bool tabs)
+    static List<string> Scenario(Action<bool, string> Check, Action Pump, Action Settle, Action<Task> Wait, bool tabs)
     {
         var label = tabs ? "70 KB with tabs" : "70 KB";
         var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mdhub-perf-" + Guid.NewGuid().ToString("N")[..8])).FullName;
@@ -102,14 +105,45 @@ internal static class LargeDocPerfTests
                 Check(selectBuilds == 0, "extending a selection does not rebuild the text layout (" + label + ", builds=" + selectBuilds + ")");
             Check(box.Text == text, "selecting does not change the text (" + label + ")");
 
+            var styling = StylingSamples(presenter, text);
             Console.WriteLine($"TIMING ({label}, {text.Length / 1024} KB, {presenter.TextLayout.TextLines.Count} lines): " +
                 $"type {perKey:F1} ms/key, shift-select {perSelect:F1} ms/step (layout builds {selectBuilds})");
+            return styling;
         }
         finally
         {
             w.Close();
             try { Directory.Delete(root, true); } catch { }
         }
+    }
+
+    // The run properties (colour, weight, style, family) at known Markdown constructs in the last section of the text.
+    static List<string> StylingSamples(MarkdownTextPresenter presenter, string text)
+    {
+        var result = new List<string>();
+        var last = text.LastIndexOf("## Section", StringComparison.Ordinal);
+        foreach (var marker in new[] { "## Section", "**bold**", "*italic*", "`inline code`", "[link]", "Console.WriteLine", "> a quoted", "| --- |", "plain words" })
+        {
+            var at = text.IndexOf(marker, last, StringComparison.Ordinal);
+            if (at < 0) { result.Add(marker + ":missing"); continue; }
+            var index = at + 1;
+            var layout = presenter.TextLayout;
+            var line = layout.TextLines[layout.GetLineIndexFromCharacterIndex(index, false)];
+            var position = line.FirstTextSourceIndex;
+            var found = marker + ":none";
+            foreach (var run in line.TextRuns)
+            {
+                if (index >= position && index < position + run.Length && run.Properties is { } p)
+                {
+                    found = marker + ":" + (p.ForegroundBrush as Avalonia.Media.ISolidColorBrush)?.Color + "/" + p.Typeface.Weight + "/" + p.Typeface.Style
+                        + "/" + p.Typeface.FontFamily.Name + "/" + ((p.BackgroundBrush as Avalonia.Media.ISolidColorBrush)?.Color.ToString() ?? "-");
+                    break;
+                }
+                position += run.Length;
+            }
+            result.Add(found);
+        }
+        return result;
     }
 
     static TextBox? ActiveEditor(MainView view) =>

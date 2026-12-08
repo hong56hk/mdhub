@@ -403,19 +403,50 @@ public sealed class MarkdownTextPresenter : TextPresenter
         public override double LetterSpacing => letterSpacing;
     }
 
+    // When the styles are sorted by Start and do not overlap (the usual case), the style at an index is found by binary
+    // search. The old linear scan per run made a tab-containing document quadratic in the number of syntax spans.
+    // Anything else keeps the original first-match scan, so the result is the same either way.
     private sealed class TabSource(string text, TextRunProperties props, IReadOnlyList<ValueSpan<TextRunProperties>>? styles) : ITextSource
     {
+        private readonly bool _sorted = IsSortedAndDisjoint(styles);
+
+        private static bool IsSortedAndDisjoint(IReadOnlyList<ValueSpan<TextRunProperties>>? styles)
+        {
+            if (styles is null) return true;
+            for (var i = 1; i < styles.Count; i++)
+                if (styles[i].Start < styles[i - 1].Start + styles[i - 1].Length) return false;
+            return true;
+        }
+
         public TextRun? GetTextRun(int index)
         {
             if (index > text.Length) return null;
             if (index == text.Length) return new TextEndOfParagraph();
             var run = props; var length = text.Length - index;
-            if (styles is not null)
+            if (styles is not null && !_sorted)
+            {
                 foreach (var s in styles)
                 {
                     if (s.Start <= index && index < s.Start + s.Length) { run = s.Value; length = Math.Min(length, s.Start + s.Length - index); break; }
                     if (s.Start > index) length = Math.Min(length, s.Start - index);
                 }
+            }
+            else if (styles is { Count: > 0 })
+            {
+                // Last style starting at or before index.
+                int lo = 0, hi = styles.Count - 1, at = -1;
+                while (lo <= hi)
+                {
+                    var mid = (lo + hi) >>> 1;
+                    if (styles[mid].Start <= index) { at = mid; lo = mid + 1; } else hi = mid - 1;
+                }
+                if (at >= 0 && index < styles[at].Start + styles[at].Length)
+                {
+                    run = styles[at].Value;
+                    length = Math.Min(length, styles[at].Start + styles[at].Length - index);
+                }
+                else if (at + 1 < styles.Count) length = Math.Min(length, styles[at + 1].Start - index);
+            }
             return new TextCharacters(text.AsMemory(index, length), run);
         }
     }
