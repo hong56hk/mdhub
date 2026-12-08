@@ -98,6 +98,8 @@ internal static class LargeDocPerfTests
             var perSelect = clock.Elapsed.TotalMilliseconds / steps;
             Check(Math.Abs(box.SelectionEnd - box.SelectionStart) == steps, "shift+right selects " + steps + " characters (" + label + ")");
             var selectBuilds = presenter.LayoutBuilds - builds;
+            if (presenter.SelectionForegroundBrush is null)
+                Check(selectBuilds == 0, "extending a selection does not rebuild the text layout (" + label + ", builds=" + selectBuilds + ")");
             Check(box.Text == text, "selecting does not change the text (" + label + ")");
 
             Console.WriteLine($"TIMING ({label}, {text.Length / 1024} KB, {presenter.TextLayout.TextLines.Count} lines): " +

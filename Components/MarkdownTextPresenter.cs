@@ -131,6 +131,9 @@ public sealed class MarkdownTextPresenter : TextPresenter
         return dm.CreateDelegate<Action<TextPresenter, AvaloniaPropertyChangedEventArgs>>();
     }
 
+    // The selection is part of the layout only as a foreground style (see StockSelectionStyles and CreateTextLayout).
+    bool SelectionAffectsLayout => ShowSelectionHighlight && SelectionForegroundBrush is not null;
+
     bool _selectionBatchFromCollapsed;
     bool _selectionDecisionPosted;
 
@@ -154,7 +157,10 @@ public sealed class MarkdownTextPresenter : TextPresenter
         var wasEmpty = oldVal == other;
         var isEmpty = newVal == other;
 
-        if (wasEmpty && isEmpty)
+        // Without a selection foreground brush the selection adds no text style, so the layout does not depend on it:
+        // the selection rectangles are drawn in Render, which only needs InvalidateVisual. This keeps shift+arrow and
+        // drag-select from rebuilding the whole document layout on every step.
+        if (!SelectionAffectsLayout || (wasEmpty && isEmpty))
         {
             SkipStockSelectionInvalidation(change);
             return;
@@ -197,7 +203,7 @@ public sealed class MarkdownTextPresenter : TextPresenter
         _selectionDecisionPosted = false;
         if (!_selectionBatchFromCollapsed) return;
         _selectionBatchFromCollapsed = false;
-        if (SelectionStart != SelectionEnd) InvalidateTextLayout();
+        if (SelectionStart != SelectionEnd && SelectionAffectsLayout) InvalidateTextLayout();
         else InvalidateVisual();
     }
 
