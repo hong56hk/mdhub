@@ -317,18 +317,29 @@ public sealed class MarkdownTextPresenter : TextPresenter
     // paragraph (logical line) starts, so after an edit only entries from the first line whose text or styles changed
     // are dropped (InvalidateFrom); everything before it is reused instead of being shaped again. Anything that changes
     // how all text is shaped (font, size, foreground, spacing, direction, tab width) drops the whole cache.
+    // Item 132: only without word wrap (see PrepareRunCache).
     // Item 116 shared a cache without this invalidation, so edited lines kept stale glyphs.
     private readonly TextRunCache _runCache = new();
     private string? _runCacheText;
     private ValueSpan<TextRunProperties>[] _runCacheStyles = [];
     private object? _runCacheKey;
     private GenericTextRunProperties? _tabProps;
+    private object? _tabPropsKey;
 
     /// <summary>Test hook: the text index the last layout build re-shaped from (0 = everything, -1 = nothing).</summary>
     public int LastReshapeFrom { get; private set; }
 
-    private TextRunCache PrepareRunCache(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed, double tabWidth)
+    private TextRunCache? PrepareRunCache(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed, double tabWidth)
     {
+        // With word wrap on, Avalonia 12.1.4 re-shapes each wrapped line's paragraph remainder through the cache, which
+        // made a full re-shape several times slower than no cache in a narrow pane (80 KB file in the split preview
+        // layout: about 650 ms instead of 70 ms). The cache is only used without wrapping.
+        if (TextWrapping != TextWrapping.NoWrap)
+        {
+            if (_runCacheText is not null) { _runCache.Invalidate(); _runCacheText = null; _runCacheStyles = []; }
+            LastReshapeFrom = 0;
+            return null;
+        }
         var key = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures, LineHeight, LetterSpacing,
             FlowDirection, TextAlignment, tabbed, tabWidth);
         var current = styles is null ? [] : styles as ValueSpan<TextRunProperties>[] ?? styles.ToArray();
@@ -336,7 +347,6 @@ public sealed class MarkdownTextPresenter : TextPresenter
         if (_runCacheText is null || !Equals(key, _runCacheKey))
         {
             _runCache.Invalidate();
-            _tabProps = null;
             from = 0;
         }
         else
@@ -468,9 +478,15 @@ public sealed class MarkdownTextPresenter : TextPresenter
         var (maxWidth, maxHeight) = LayoutMaxSize();
         var tabWidth = TabWidth;
         var cache = PrepareRunCache(text, styles, tabbed: true, tabWidth);
-        // One default-properties object per cache generation, so cached runs and new runs share it.
-        var props = _tabProps ??= new GenericTextRunProperties(new Typeface(FontFamily, FontStyle, FontWeight, FontStretch), FontSize,
-            foregroundBrush: Foreground, fontFeatures: FontFeatures);
+        // One default-properties object while the font and foreground stay the same, so cached runs and new runs share it.
+        var propsKey = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures);
+        if (_tabProps is null || !Equals(propsKey, _tabPropsKey))
+        {
+            _tabProps = new GenericTextRunProperties(new Typeface(FontFamily, FontStyle, FontWeight, FontStretch), FontSize,
+                foregroundBrush: Foreground, fontFeatures: FontFeatures);
+            _tabPropsKey = propsKey;
+        }
+        var props = _tabProps;
         var paragraph = new TabParagraph(FlowDirection, TextAlignment, TextWrapping, LineHeight, LetterSpacing, props, tabWidth);
         return new TextLayout(new TabSource(text, props, styles), paragraph, TextTrimming.None, maxWidth, maxHeight, 0, cache);
     }

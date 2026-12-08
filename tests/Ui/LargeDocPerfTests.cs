@@ -143,7 +143,9 @@ internal static class LargeDocPerfTests
                     Check(a.Count == b.Count && diff < 0,
                         "after " + name + " the cached layout matches a fresh one (" + label + ", lines " + a.Count + "/" + b.Count
                         + (diff >= 0 ? ", first difference at line " + diff + ": " + a[diff] + " vs " + b[diff] : "") + ")");
-                    if (expectPartial) Check(from > 0, "after " + name + " only the text from the edited line on is re-shaped (" + label + ", from " + from + ")");
+                    // Item 132: the run cache is used only without word wrap.
+                    if (expectPartial && !wrap) Check(from > 0, "after " + name + " only the text from the edited line on is re-shaped (" + label + ", from " + from + ")");
+                    if (wrap) Check(from == 0, "after " + name + " with word wrap everything is shaped without the cache (" + label + ")");
                 }
                 finally { freshWindow.Close(); }
             }
