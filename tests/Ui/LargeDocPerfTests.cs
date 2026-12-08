@@ -41,6 +41,8 @@ internal static class LargeDocPerfTests
         // The tab path builds its runs through its own text source; the styling must match the stock path.
         Check(plain.Count > 0 && plain.SequenceEqual(tabbed),
             "a document with tabs gets the same syntax styling as one without (" + string.Join(", ", tabbed) + ")");
+        CacheMatchesFreshLayout(Check, wrap: false);
+        CacheMatchesFreshLayout(Check, wrap: true);
         Console.WriteLine("All large-document performance tests passed.");
     }
 
@@ -115,6 +117,87 @@ internal static class LargeDocPerfTests
             w.Close();
             try { Directory.Delete(root, true); } catch { }
         }
+    }
+
+    // Item 130: the presenter keeps shaped runs across edits. After each kind of edit its layout must be identical to
+    // one built from scratch for the same text (line breaks, widths, glyphs and run styling).
+    static void CacheMatchesFreshLayout(Action<bool, string> Check, bool wrap)
+    {
+        var label = wrap ? "wrap on" : "wrap off";
+        var (window, document, presenter) = Open(GenerateMarkdown(24 * 1024, tabs: false), wrap, null);
+        try
+        {
+            var editor = document.Editor;
+            void Edit(string name, Func<string, string> change, bool expectPartial)
+            {
+                editor.Text = change(editor.Text ?? "");
+                window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+                var from = presenter.LastReshapeFrom;
+                var (freshWindow, _, fresh) = Open(editor.Text!, wrap, editor.FontSize);
+                try
+                {
+                    var a = Signature(presenter); var b = Signature(fresh);
+                    var diff = Enumerable.Range(0, Math.Min(a.Count, b.Count)).FirstOrDefault(i => a[i] != b[i], -1);
+                    Check(a.Count == b.Count && diff < 0,
+                        "after " + name + " the cached layout matches a fresh one (" + label + ", lines " + a.Count + "/" + b.Count
+                        + (diff >= 0 ? ", first difference at line " + diff + ": " + a[diff] + " vs " + b[diff] : "") + ")");
+                    if (expectPartial) Check(from > 0, "after " + name + " only the text from the edited line on is re-shaped (" + label + ", from " + from + ")");
+                }
+                finally { freshWindow.Close(); }
+            }
+            var middle = (editor.Text ?? "").Length / 2;
+            Edit("typing in the middle", t => t.Insert(t.IndexOf('\n', middle) , " typed **bold** `code`"), expectPartial: true);
+            Edit("typing at the end", t => t + "\nlast line with *italic*", expectPartial: true);
+            Edit("joining two lines", t => t.Remove(t.IndexOf('\n', middle), 1), expectPartial: true);
+            Edit("opening a code fence that restyles everything below", t => t.Insert(t.IndexOf('\n', middle) + 1, "```\n"), expectPartial: true);
+            Edit("closing it again", t => t.Remove(t.IndexOf("```\n", t.IndexOf('\n', middle), StringComparison.Ordinal), 4), expectPartial: true);
+            Edit("typing at the start", t => "Start " + t, expectPartial: false);
+            Edit("adding a tab character", t => t.Insert(t.IndexOf('\n', middle) + 1, "\tindented"), expectPartial: false);
+            Edit("typing after the tab", t => t.Insert(t.IndexOf('\n', middle + 100) , " more"), expectPartial: true);
+            Edit("removing the tab", t => t.Replace("\tindented", ""), expectPartial: false);
+            editor.FontSize += 2;
+            window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+            Check(presenter.LastReshapeFrom == 0, "a font size change re-shapes everything (" + label + ")");
+            Edit("typing after a font change", t => t.Insert(t.IndexOf('\n', middle), "x"), expectPartial: true);
+        }
+        finally { window.Close(); }
+
+        (Window, NoteDocument, MarkdownTextPresenter) Open(string text, bool wrapText, double? fontSize)
+        {
+            var document = new NoteDocument { Path = "cache.md" };
+            if (fontSize is { } size) document.Editor.FontSize = size;
+            document.Editor.Text = text;
+            document.Editor.TextWrapping = wrapText ? Avalonia.Media.TextWrapping.Wrap : Avalonia.Media.TextWrapping.NoWrap;
+            document.Refresh();
+            var view = new TextEditor(); view.ShowDocument(document);
+            var window = new Window { Content = view, Width = 900, Height = 650 };
+            window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+            return (window, document, document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single());
+        }
+    }
+
+    // One string per text line: position, width and every run's length, style and glyphs.
+    static List<string> Signature(MarkdownTextPresenter presenter)
+    {
+        var result = new List<string>();
+        foreach (var line in presenter.TextLayout.TextLines)
+        {
+            var sb = new StringBuilder();
+            sb.Append(line.FirstTextSourceIndex).Append('+').Append(line.Length).Append(" w=").Append(Math.Round(line.WidthIncludingTrailingWhitespace, 2));
+            foreach (var run in line.TextRuns)
+            {
+                sb.Append(" [").Append(run.Length);
+                if (run.Properties is { } p)
+                    sb.Append(' ').Append((p.ForegroundBrush as Avalonia.Media.ISolidColorBrush)?.Color).Append('/').Append(p.Typeface.Weight)
+                        .Append('/').Append(p.Typeface.Style).Append('/').Append(p.Typeface.FontFamily.Name)
+                        .Append('/').Append((p.BackgroundBrush as Avalonia.Media.ISolidColorBrush)?.Color);
+                if (run is Avalonia.Media.TextFormatting.ShapedTextRun shaped)
+                    foreach (var g in shaped.GlyphRun.GlyphInfos) sb.Append(' ').Append(g.GlyphIndex).Append(':').Append(Math.Round(g.GlyphAdvance, 2));
+                sb.Append(']');
+            }
+            result.Add(sb.ToString());
+        }
+        return result;
     }
 
     // The run properties (colour, weight, style, family) at known Markdown constructs in the last section of the text.

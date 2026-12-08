@@ -60,7 +60,7 @@ public sealed class MarkdownTextPresenter : TextPresenter
     }
 
 
-    private void OnEditorFontsChanged() { _codeProperties.Clear(); InvalidateTextLayout(); }
+    private void OnEditorFontsChanged() { _codeProperties.Clear(); _plainCode = null; InvalidateTextLayout(); }
     private readonly Dictionary<TextRunProperties, TextRunProperties> _codeProperties = new(ReferenceEqualityComparer.Instance);
     private FontFamily? _codeKey;
     private TextRunProperties CodeProps(TextRunProperties? p)
@@ -72,7 +72,16 @@ public sealed class MarkdownTextPresenter : TextPresenter
         return _codeProperties[p] = new GenericTextRunProperties(new Typeface(family, p.Typeface.Style, p.Typeface.Weight, p.Typeface.Stretch), p.FontRenderingEmSize,
             p.TextDecorations, p.ForegroundBrush, p.BackgroundBrush, fontFeatures: FontFeatures);
     }
-    private TextRunProperties? _plainCode; // gaps inside fenced code (no syntax span)
+    // Gaps inside fenced code (no syntax span). Kept across builds while the fonts stay the same, so the style
+    // overrides compare equal and the run cache (item 130) is not invalidated at every code block.
+    private TextRunProperties? _plainCode;
+    private object? _plainCodeKey;
+    private TextRunProperties PlainCode()
+    {
+        var key = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures, Mdhub.Services.EditorFonts.CodeFamily);
+        if (_plainCode is null || !Equals(key, _plainCodeKey)) { _plainCode = CodeProps(null); _plainCodeKey = key; }
+        return _plainCode;
+    }
     // Splits the sorted, non-overlapping overrides at code boundaries; code parts (and unstyled gaps in code) get the code font.
     private ValueSpan<TextRunProperties>[] WithCodeFont(List<ValueSpan<TextRunProperties>> styles, int length)
     {
@@ -86,7 +95,6 @@ public sealed class MarkdownTextPresenter : TextPresenter
         var cuts = new SortedSet<int>();
         foreach (var s in styles) { cuts.Add(s.Start); cuts.Add(s.Start + s.Length); }
         foreach (var (a, b) in code) { cuts.Add(Math.Max(0, a)); cuts.Add(Math.Max(0, b)); }
-        _plainCode = null;
         var result = new List<ValueSpan<TextRunProperties>>();
         int si = 0, ci = 0, prev = -1;
         foreach (var cut in cuts)
@@ -97,7 +105,7 @@ public sealed class MarkdownTextPresenter : TextPresenter
                 while (ci < code.Count && code[ci].End <= prev) ci++;
                 var style = si < styles.Count && styles[si].Start <= prev ? styles[si].Value : null;
                 var inCode = ci < code.Count && code[ci].Start <= prev;
-                if (inCode) result.Add(new(prev, cut - prev, style is null ? (_plainCode ??= CodeProps(null)) : CodeProps(style)));
+                if (inCode) result.Add(new(prev, cut - prev, style is null ? PlainCode() : CodeProps(style)));
                 else if (style is not null) result.Add(new(prev, cut - prev, style));
             }
             prev = cut;
@@ -305,13 +313,79 @@ public sealed class MarkdownTextPresenter : TextPresenter
         return finalSize;
     }
 
-    // Same arguments as Avalonia 12.1.4 CreateTextLayoutInternal, except no shared TextRunCache.
+    // Item 130: shaped runs are kept in a TextRunCache across edits. The cache is keyed by the text index where each
+    // paragraph (logical line) starts, so after an edit only entries from the first line whose text or styles changed
+    // are dropped (InvalidateFrom); everything before it is reused instead of being shaped again. Anything that changes
+    // how all text is shaped (font, size, foreground, spacing, direction, tab width) drops the whole cache.
+    // Item 116 shared a cache without this invalidation, so edited lines kept stale glyphs.
+    private readonly TextRunCache _runCache = new();
+    private string? _runCacheText;
+    private ValueSpan<TextRunProperties>[] _runCacheStyles = [];
+    private object? _runCacheKey;
+    private GenericTextRunProperties? _tabProps;
+
+    /// <summary>Test hook: the text index the last layout build re-shaped from (0 = everything, -1 = nothing).</summary>
+    public int LastReshapeFrom { get; private set; }
+
+    private TextRunCache PrepareRunCache(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed, double tabWidth)
+    {
+        var key = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures, LineHeight, LetterSpacing,
+            FlowDirection, TextAlignment, tabbed, tabWidth);
+        var current = styles is null ? [] : styles as ValueSpan<TextRunProperties>[] ?? styles.ToArray();
+        int from;
+        if (_runCacheText is null || !Equals(key, _runCacheKey))
+        {
+            _runCache.Invalidate();
+            _tabProps = null;
+            from = 0;
+        }
+        else
+        {
+            from = Math.Min(FirstTextChange(_runCacheText, text), FirstStyleChange(_runCacheStyles, current));
+            if (from < int.MaxValue)
+            {
+                // Back up to the start of the logical line: the paragraph holding the change is keyed by that index.
+                from = Math.Min(from, text.Length);
+                from = from == 0 ? 0 : text.AsSpan(0, from).LastIndexOfAny('\n', '\r') + 1;
+                _runCache.InvalidateFrom(from);
+            }
+        }
+        LastReshapeFrom = from == int.MaxValue ? -1 : from;
+        _runCacheKey = key;
+        _runCacheText = text;
+        _runCacheStyles = current;
+        return _runCache;
+    }
+
+    private static int FirstTextChange(string old, string text)
+    {
+        if (ReferenceEquals(old, text)) return int.MaxValue;
+        var prefix = old.AsSpan().CommonPrefixLength(text);
+        return prefix == old.Length && prefix == text.Length ? int.MaxValue : prefix;
+    }
+
+    // The first text index where the style overrides differ (same start, length and properties object).
+    private static int FirstStyleChange(ValueSpan<TextRunProperties>[] old, ValueSpan<TextRunProperties>[] current)
+    {
+        var count = Math.Min(old.Length, current.Length);
+        for (var i = 0; i < count; i++)
+        {
+            var a = old[i]; var b = current[i];
+            if (a.Start != b.Start || a.Length != b.Length || !ReferenceEquals(a.Value, b.Value)) return Math.Min(a.Start, b.Start);
+        }
+        if (old.Length > count) return old[count].Start;
+        if (current.Length > count) return current[count].Start;
+        return int.MaxValue;
+    }
+
+    // Same arguments as Avalonia 12.1.4 CreateTextLayoutInternal, with this presenter's TextRunCache.
     TextLayout StockLayout(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles)
     {
         var (maxWidth, maxHeight) = LayoutMaxSize();
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
+        var cache = PrepareRunCache(text, styles, tabbed: false, tabWidth: 0);
         return new TextLayout(text, typeface, FontSize, Foreground, TextAlignment, TextWrapping, null, null,
-            FlowDirection, maxWidth, maxHeight, LineHeight, LetterSpacing, 0, FontFeatures, styles);
+            FlowDirection, maxWidth, maxHeight, LineHeight, LetterSpacing, 0, FontFeatures, styles, cache);
     }
 
     ValueSpan<TextRunProperties>[]? StockSelectionStyles()
@@ -324,9 +398,10 @@ public sealed class MarkdownTextPresenter : TextPresenter
             new GenericTextRunProperties(typeface, FontSize, foregroundBrush: brush, fontFeatures: FontFeatures))];
     }
 
-    // Item 118: build one layout from _constraint. Preedit still uses the stock path (combined text + underline).
     // Test hook: how many text layouts this presenter has built.
     public int LayoutBuilds { get; private set; }
+
+    // Item 118: build one layout from _constraint. Preedit still uses the stock path (combined text + underline).
 
     protected override TextLayout CreateTextLayout()
     {
@@ -384,10 +459,13 @@ public sealed class MarkdownTextPresenter : TextPresenter
     private TextLayout Tabbed(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles)
     {
         var (maxWidth, maxHeight) = LayoutMaxSize();
-        var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
-        var props = new GenericTextRunProperties(typeface, FontSize, foregroundBrush: Foreground, fontFeatures: FontFeatures);
-        var paragraph = new TabParagraph(FlowDirection, TextAlignment, TextWrapping, LineHeight, LetterSpacing, props, TabWidth);
-        return new TextLayout(new TabSource(text, props, styles), paragraph, TextTrimming.None, maxWidth, maxHeight, 0);
+        var tabWidth = TabWidth;
+        var cache = PrepareRunCache(text, styles, tabbed: true, tabWidth);
+        // One default-properties object per cache generation, so cached runs and new runs share it.
+        var props = _tabProps ??= new GenericTextRunProperties(new Typeface(FontFamily, FontStyle, FontWeight, FontStretch), FontSize,
+            foregroundBrush: Foreground, fontFeatures: FontFeatures);
+        var paragraph = new TabParagraph(FlowDirection, TextAlignment, TextWrapping, LineHeight, LetterSpacing, props, tabWidth);
+        return new TextLayout(new TabSource(text, props, styles), paragraph, TextTrimming.None, maxWidth, maxHeight, 0, cache);
     }
 
     private sealed class TabParagraph(FlowDirection flow, TextAlignment alignment, TextWrapping wrapping, double lineHeight, double letterSpacing, TextRunProperties props, double tab) : TextParagraphProperties
