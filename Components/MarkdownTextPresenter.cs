@@ -319,8 +319,12 @@ public sealed class MarkdownTextPresenter : TextPresenter
     }
 
     // Item 118: build one layout from _constraint. Preedit still uses the stock path (combined text + underline).
+    // Test hook: how many text layouts this presenter has built.
+    public int LayoutBuilds { get; private set; }
+
     protected override TextLayout CreateTextLayout()
     {
+        LayoutBuilds++;
         if (!string.IsNullOrEmpty(PreeditText)) return base.CreateTextLayout();
         var text = Text ?? "";
         var tabbed = text.Contains('\t');

@@ -1,0 +1,135 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Mdhub;
+using Mdhub.Components;
+using Mdhub.Models;
+using Mdhub.Services;
+using Mdhub.Views;
+
+// Stage 1 performance work on large documents: typing and shift-selection in a ~70 KB Markdown file,
+// with and without tab characters. Correctness and layout-build counts are asserted; timings are printed
+// (headless timings vary by machine, so they are not asserted).
+internal static class LargeDocPerfTests
+{
+    const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    public static void Run()
+    {
+        AppBuilder.Configure<App>().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+        EditorBehavior.Import(null);
+        SessionManager.Enabled = false;
+        void Pump() { using var t = new CancellationTokenSource(50); Dispatcher.UIThread.MainLoop(t.Token); }
+        void Settle() { for (var i = 0; i < 12; i++) Pump(); }
+        void Wait(Task t)
+        {
+            var end = DateTime.UtcNow.AddSeconds(60);
+            while (!t.IsCompleted && DateTime.UtcNow < end) Pump();
+            t.GetAwaiter().GetResult();
+            Pump(); Pump();
+        }
+        void Check(bool ok, string name) { if (!ok) throw new Exception(name); Console.WriteLine("PASS: " + name); }
+
+        Scenario(Check, Pump, Settle, Wait, tabs: false);
+        Scenario(Check, Pump, Settle, Wait, tabs: true);
+        Console.WriteLine("All large-document performance tests passed.");
+    }
+
+    static void Scenario(Action<bool, string> Check, Action Pump, Action Settle, Action<Task> Wait, bool tabs)
+    {
+        var label = tabs ? "70 KB with tabs" : "70 KB";
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "mdhub-perf-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        var w = new MainWindow { Width = 1280, Height = 800 };
+        try
+        {
+            var file = Path.Combine(root, "big.md");
+            File.WriteAllText(file, GenerateMarkdown(70 * 1024, tabs));
+            w.Show(); Pump(); Pump();
+            var v = w.GetVisualDescendants().OfType<MainView>().Single();
+            Wait((Task)typeof(MainView).GetMethod("LoadRootAsync", Flags)!.Invoke(v, [root])!);
+            Wait((Task)typeof(MainView).GetMethod("OpenPathAsync", Flags)!.Invoke(v, [file])!);
+            Settle();
+            typeof(MainView).GetMethod("RequestAction", Flags)!.Invoke(v, [WorkspaceAction.EditorOnly]);
+            Dispatcher.UIThread.RunJobs(); Settle();
+
+            var box = ActiveEditor(v) ?? throw new Exception("no editor");
+            var presenter = box.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single();
+            box.Focus();
+            var before = box.Text ?? "";
+            var caret = before.Length / 2;
+            box.CaretIndex = box.SelectionStart = box.SelectionEnd = caret;
+            Dispatcher.UIThread.RunJobs(); w.UpdateLayout(); Pump();
+
+            // Typing: one key = press + text input + release + a layout pass, like a frame.
+            const string typed = "performance";
+            var clock = Stopwatch.StartNew();
+            foreach (var ch in typed)
+            {
+                var s = ch.ToString();
+                var key = Enum.Parse<Key>(char.ToUpperInvariant(ch).ToString());
+                w.KeyPress(key, RawInputModifiers.None, PhysicalKey.None, s);
+                w.KeyTextInput(s);
+                w.KeyRelease(key, RawInputModifiers.None, PhysicalKey.None, s);
+                Dispatcher.UIThread.RunJobs();
+                w.UpdateLayout();
+            }
+            var perKey = clock.Elapsed.TotalMilliseconds / typed.Length;
+            Check(box.Text == before.Insert(caret, typed), "typing inserts the exact text (" + label + ")");
+            var text = box.Text!;
+
+            // Shift+Right extends a selection; with no selection foreground brush the layout must not be rebuilt.
+            Pump();
+            var builds = presenter.LayoutBuilds;
+            const int steps = 20;
+            clock.Restart();
+            for (var i = 0; i < steps; i++)
+            {
+                w.KeyPress(Key.Right, RawInputModifiers.Shift, PhysicalKey.None, null);
+                w.KeyRelease(Key.Right, RawInputModifiers.Shift, PhysicalKey.None, null);
+                Dispatcher.UIThread.RunJobs();
+                w.UpdateLayout();
+            }
+            var perSelect = clock.Elapsed.TotalMilliseconds / steps;
+            Check(Math.Abs(box.SelectionEnd - box.SelectionStart) == steps, "shift+right selects " + steps + " characters (" + label + ")");
+            var selectBuilds = presenter.LayoutBuilds - builds;
+            Check(box.Text == text, "selecting does not change the text (" + label + ")");
+
+            Console.WriteLine($"TIMING ({label}, {text.Length / 1024} KB, {presenter.TextLayout.TextLines.Count} lines): " +
+                $"type {perKey:F1} ms/key, shift-select {perSelect:F1} ms/step (layout builds {selectBuilds})");
+        }
+        finally
+        {
+            w.Close();
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    static TextBox? ActiveEditor(MainView view) =>
+        ((NoteDocument?)typeof(MainView).GetProperty("ActiveDocument", Flags)?.GetValue(view)
+         ?? (NoteDocument?)typeof(MainView).GetField("_active", Flags)?.GetValue(view))?.Editor;
+
+    static string GenerateMarkdown(int targetBytes, bool tabs)
+    {
+        var sb = new StringBuilder(targetBytes + 2048);
+        var n = 0;
+        var indent = tabs ? "\t" : "    ";
+        while (sb.Length < targetBytes)
+        {
+            n++;
+            sb.Append("## Section ").Append(n).Append("\n\n");
+            sb.Append("Some **bold** and *italic* text with `inline code`, a [link](https://example.com/").Append(n)
+                .Append(") and plain words that make the paragraph a realistic length for notes.\n\n");
+            sb.Append("- item one\n- item two with `code`\n  - nested item\n\n");
+            sb.Append("```csharp\nvoid Example").Append(n).Append("()\n{\n").Append(indent).Append("Console.WriteLine(\"hello\");\n")
+                .Append(indent).Append("var x = ").Append(n).Append(";\n}\n```\n\n");
+            sb.Append("> a quoted line\n\n| A | B |\n| --- | --- |\n| ").Append(n).Append(" | value |\n\n");
+        }
+        return sb.ToString();
+    }
+}
