@@ -41,6 +41,8 @@ internal static class LargeDocPerfTests
         // The tab path builds its runs through its own text source; the styling must match the stock path.
         Check(plain.Count > 0 && plain.SequenceEqual(tabbed),
             "a document with tabs gets the same syntax styling as one without (" + string.Join(", ", tabbed) + ")");
+        OwnSourceMatchesStock(Check, wrap: false);
+        OwnSourceMatchesStock(Check, wrap: true);
         CacheMatchesFreshLayout(Check, wrap: false);
         CacheMatchesFreshLayout(Check, wrap: true);
         Console.WriteLine("All large-document performance tests passed.");
@@ -174,6 +176,41 @@ internal static class LargeDocPerfTests
             window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
             return (window, document, document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single());
         }
+    }
+
+    // Item 131: styled text goes through the presenter's own text source; it must give exactly the layout that
+    // Avalonia's string-based source gives.
+    static void OwnSourceMatchesStock(Action<bool, string> Check, bool wrap)
+    {
+        OwnSourceMatchesStock(Check, wrap, GenerateMarkdown(24 * 1024, tabs: false) + "Trailing *line* with `code` and **bold**", "no final newline");
+        OwnSourceMatchesStock(Check, wrap, GenerateMarkdown(8 * 1024, tabs: false), "final newline");
+        OwnSourceMatchesStock(Check, wrap, "*one* styled line", "one line");
+        OwnSourceMatchesStock(Check, wrap, "**bold**\r\nCRLF `code`\r\n\r\n", "CRLF");
+    }
+
+    static void OwnSourceMatchesStock(Action<bool, string> Check, bool wrap, string text, string kind)
+    {
+        var label = (wrap ? "wrap on" : "wrap off") + ", " + kind;
+        List<string> Build(bool stock)
+        {
+            MarkdownTextPresenter.UseStockStyledSource = stock;
+            var document = new NoteDocument { Path = "source.md" };
+            document.Editor.Text = text;
+            document.Editor.TextWrapping = wrap ? Avalonia.Media.TextWrapping.Wrap : Avalonia.Media.TextWrapping.NoWrap;
+            document.Refresh();
+            var view = new TextEditor(); view.ShowDocument(document);
+            var window = new Window { Content = view, Width = 900, Height = 650 };
+            try
+            {
+                window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+                return Signature(document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single());
+            }
+            finally { window.Close(); MarkdownTextPresenter.UseStockStyledSource = false; }
+        }
+        var stock = Build(true); var own = Build(false);
+        var diff = Enumerable.Range(0, Math.Min(stock.Count, own.Count)).FirstOrDefault(i => stock[i] != own[i], -1);
+        Check(stock.Count == own.Count && diff < 0, "styled text laid out through the presenter's source matches Avalonia's (" + label + ", lines "
+            + own.Count + "/" + stock.Count + (diff >= 0 ? ", first difference at line " + diff + ": " + own[diff] + " vs " + stock[diff] : "") + ")");
     }
 
     // One string per text line: position, width and every run's length, style and glyphs.

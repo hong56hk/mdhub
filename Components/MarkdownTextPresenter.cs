@@ -378,9 +378,16 @@ public sealed class MarkdownTextPresenter : TextPresenter
         return int.MaxValue;
     }
 
+    /// <summary>Test hook: build styled text through Avalonia's own text source (the pre-item-131 path).</summary>
+    public static bool UseStockStyledSource { get; set; }
+
     // Same arguments as Avalonia 12.1.4 CreateTextLayoutInternal, with this presenter's TextRunCache.
+    // Item 131: with style overrides, Avalonia's string-based text source looks up the overrides for each run with a
+    // scan, which grows with the number of syntax spans; the presenter's own source (TabSource, used for tabs since
+    // item 70) finds them by binary search and gives the same runs, so styled text always goes through it.
     TextLayout StockLayout(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles)
     {
+        if (styles is { Count: > 0 } && !UseStockStyledSource) return Tabbed(text, styles);
         var (maxWidth, maxHeight) = LayoutMaxSize();
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var cache = PrepareRunCache(text, styles, tabbed: false, tabWidth: 0);
@@ -498,8 +505,8 @@ public sealed class MarkdownTextPresenter : TextPresenter
 
         public TextRun? GetTextRun(int index)
         {
-            if (index > text.Length) return null;
-            if (index == text.Length) return new TextEndOfParagraph();
+            // Like Avalonia's own string source: no end-of-paragraph run, so the last line's Length counts only real text.
+            if (index >= text.Length) return null;
             var run = props; var length = text.Length - index;
             if (styles is not null && !_sorted)
             {
