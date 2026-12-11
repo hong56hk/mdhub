@@ -319,52 +319,57 @@ public sealed class MarkdownTextPresenter : TextPresenter
     // how all text is shaped (font, size, foreground, spacing, direction, tab width) drops the whole cache.
     // Item 132: only without word wrap (see PrepareRunCache).
     // Item 116 shared a cache without this invalidation, so edited lines kept stale glyphs.
-    private readonly TextRunCache _runCache = new();
-    private string? _runCacheText;
-    private ValueSpan<TextRunProperties>[] _runCacheStyles = [];
-    private object? _runCacheKey;
+    private sealed class RunCacheSlot
+    {
+        public readonly TextRunCache Cache = new();
+        public string? Text;
+        public ValueSpan<TextRunProperties>[] Styles = [];
+        public object? Key;
+    }
+    // The presenter's own (brushless) layout, and the coloured whole-text layout the minimap draws (item 133).
+    private readonly RunCacheSlot _mainCache = new(), _coloredCache = new();
     private GenericTextRunProperties? _tabProps;
     private object? _tabPropsKey;
 
     /// <summary>Test hook: the text index the last layout build re-shaped from (0 = everything, -1 = nothing).</summary>
     public int LastReshapeFrom { get; private set; }
 
-    private TextRunCache? PrepareRunCache(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed, double tabWidth)
+    private TextRunCache? PrepareRunCache(RunCacheSlot slot, string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed, double tabWidth)
     {
         // With word wrap on, Avalonia 12.1.4 re-shapes each wrapped line's paragraph remainder through the cache, which
         // made a full re-shape several times slower than no cache in a narrow pane (80 KB file in the split preview
         // layout: about 650 ms instead of 70 ms). The cache is only used without wrapping.
         if (TextWrapping != TextWrapping.NoWrap)
         {
-            if (_runCacheText is not null) { _runCache.Invalidate(); _runCacheText = null; _runCacheStyles = []; }
-            LastReshapeFrom = 0;
+            if (slot.Text is not null) { slot.Cache.Invalidate(); slot.Text = null; slot.Styles = []; }
+            if (slot == _mainCache) LastReshapeFrom = 0;
             return null;
         }
         var key = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures, LineHeight, LetterSpacing,
             FlowDirection, TextAlignment, tabbed, tabWidth);
         var current = styles is null ? [] : styles as ValueSpan<TextRunProperties>[] ?? styles.ToArray();
         int from;
-        if (_runCacheText is null || !Equals(key, _runCacheKey))
+        if (slot.Text is null || !Equals(key, slot.Key))
         {
-            _runCache.Invalidate();
+            slot.Cache.Invalidate();
             from = 0;
         }
         else
         {
-            from = Math.Min(FirstTextChange(_runCacheText, text), FirstStyleChange(_runCacheStyles, current));
+            from = Math.Min(FirstTextChange(slot.Text, text), FirstStyleChange(slot.Styles, current));
             if (from < int.MaxValue)
             {
                 // Back up to the start of the logical line: the paragraph holding the change is keyed by that index.
                 from = Math.Min(from, text.Length);
                 from = from == 0 ? 0 : text.AsSpan(0, from).LastIndexOfAny('\n', '\r') + 1;
-                _runCache.InvalidateFrom(from);
+                slot.Cache.InvalidateFrom(from);
             }
         }
-        LastReshapeFrom = from == int.MaxValue ? -1 : from;
-        _runCacheKey = key;
-        _runCacheText = text;
-        _runCacheStyles = current;
-        return _runCache;
+        if (slot == _mainCache) LastReshapeFrom = from == int.MaxValue ? -1 : from;
+        slot.Key = key;
+        slot.Text = text;
+        slot.Styles = current;
+        return slot.Cache;
     }
 
     private static int FirstTextChange(string old, string text)
@@ -400,7 +405,7 @@ public sealed class MarkdownTextPresenter : TextPresenter
         if (styles is { Count: > 0 } && !UseStockStyledSource) return Tabbed(text, styles);
         var (maxWidth, maxHeight) = LayoutMaxSize();
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
-        var cache = PrepareRunCache(text, styles, tabbed: false, tabWidth: 0);
+        var cache = PrepareRunCache(_mainCache, text, styles, tabbed: false, tabWidth: 0);
         return new TextLayout(text, typeface, FontSize, Foreground, TextAlignment, TextWrapping, null, null,
             FlowDirection, maxWidth, maxHeight, LineHeight, LetterSpacing, 0, FontFeatures, styles, cache);
     }
@@ -423,12 +428,16 @@ public sealed class MarkdownTextPresenter : TextPresenter
     protected override TextLayout CreateTextLayout()
     {
         LayoutBuilds++;
-        if (!string.IsNullOrEmpty(PreeditText)) return base.CreateTextLayout();
+        _layoutVersion++;
+        _windowLayout?.Dispose(); _windowLayout = null;
+        _coloredLayout?.Dispose(); _coloredLayout = null;
+        _lineTops = null;
+        if (!string.IsNullOrEmpty(PreeditText)) { _drawnByPresenter = true; return base.CreateTextLayout(); }
         var text = Text ?? "";
         var tabbed = text.Contains('\t');
-        if (!HighlightMarkdown && SourceLanguage is null) return tabbed ? Tabbed(text, StockSelectionStyles()) : StockLayout(text, StockSelectionStyles());
+        if (!HighlightMarkdown && SourceLanguage is null) return Finish(text, StockSelectionStyles(), tabbed);
         if (_cachedText != text) { _cachedText = text; _syntax = HighlightMarkdown ? _highlighter.Run(text) : _sourceHighlighter.Run(text, SourceLanguage); SyntaxChanged?.Invoke(this, EventArgs.Empty); }
-        if (_syntax.Spans.Count == 0 && (_syntax.Blocks.Count == 0 || !Mdhub.Services.EditorFonts.SeparateCodeFont)) return tabbed ? Tabbed(text, StockSelectionStyles()) : StockLayout(text, StockSelectionStyles());
+        if (_syntax.Spans.Count == 0 && (_syntax.Blocks.Count == 0 || !Mdhub.Services.EditorFonts.SeparateCodeFont)) return Finish(text, StockSelectionStyles(), tabbed);
         var typeface = new Typeface(FontFamily, FontStyle, FontWeight, FontStretch);
         var styles = new List<ValueSpan<TextRunProperties>>(_syntax.Spans.Count + 2);
         var selStart = Math.Min(SelectionStart, SelectionEnd);
@@ -457,8 +466,145 @@ public sealed class MarkdownTextPresenter : TextPresenter
             styles.Add(new(start, end - start, props));
         }
         if (selection is not null && !selectionAdded) styles.Add(new(selStart, selEnd - selStart, selection));
-        if (tabbed) return Tabbed(text, WithCodeFont(styles, text.Length));
-        return StockLayout(text, WithCodeFont(styles, text.Length));
+        return Finish(text, WithCodeFont(styles, text.Length), tabbed);
+    }
+
+    // ---- Item 133: draw only the visible lines ----
+    // TextPresenter.Render (sealed) draws the whole TextLayout every frame: every keystroke, selection change and caret
+    // blink re-recorded all ~4,000 lines of a 70 KB file, and every new layout created new glyph runs for all of them.
+    // The presenter's layout now carries the same text, fonts and line breaks but no foreground brush, so drawing it
+    // does nothing (ShapedTextRun.Draw returns early). VisibleTextLayer, on top of the presenter, draws a small
+    // coloured layout of only the paragraphs in view, from the same text source, styles and width, so its glyphs and
+    // lines are identical to the presenter's. Geometry (caret, hit testing, overlays, gutter) still uses TextLayout.
+
+    /// <summary>Test hook: draw the whole coloured text through the presenter itself (the pre-item-133 behaviour).</summary>
+    public static bool DrawAllText { get; set; }
+
+    private int _layoutVersion;
+    private string _drawText = "";
+    private ValueSpan<TextRunProperties>[] _drawStyles = [];
+    private bool _drawTabbed;
+    private bool _drawnByPresenter = true;
+    private TextLayout? _windowLayout;
+    private (int Version, int Start, int End) _windowKey;
+    private TextLayout? _coloredLayout;
+    private double[]? _lineTops;
+    private Dictionary<TextRunProperties, TextRunProperties> _hidden = new(ReferenceEqualityComparer.Instance);
+    private GenericTextRunProperties? _hiddenDefault;
+    private object? _hiddenDefaultKey;
+
+    /// <summary>True when the text is drawn by VisibleTextLayer instead of by this presenter.</summary>
+    public bool DrawsVisibleLinesOnly => !_drawnByPresenter;
+    /// <summary>Changes whenever a new layout is built.</summary>
+    public int LayoutVersion => _layoutVersion;
+    /// <summary>The text the current layout was built from.</summary>
+    public string LayoutText => _drawText;
+
+    private TextLayout Finish(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool tabbed)
+    {
+        _drawText = text;
+        _drawStyles = styles is null ? [] : styles as ValueSpan<TextRunProperties>[] ?? styles.ToArray();
+        _drawTabbed = tabbed;
+        _drawnByPresenter = DrawAllText;
+        if (DrawAllText) return tabbed || (styles is { Count: > 0 } && !UseStockStyledSource) ? Tabbed(text, styles) : StockLayout(text, styles);
+        // Same text source as the coloured layouts, with every run's brushes removed.
+        var previous = _hidden;
+        _hidden = new(ReferenceEqualityComparer.Instance);
+        var hidden = new ValueSpan<TextRunProperties>[_drawStyles.Length];
+        for (var i = 0; i < hidden.Length; i++)
+        {
+            var span = _drawStyles[i];
+            if (!_hidden.TryGetValue(span.Value, out var h) && !previous.TryGetValue(span.Value, out h)) h = Hidden(span.Value);
+            _hidden[span.Value] = h;
+            hidden[i] = new(span.Start, span.Length, h);
+        }
+        return Tabbed(text, hidden, visible: false);
+    }
+
+    private static GenericTextRunProperties Hidden(TextRunProperties p) =>
+        new(p.Typeface, p.FontRenderingEmSize, textDecorations: null, foregroundBrush: null, backgroundBrush: null,
+            baselineAlignment: p.BaselineAlignment, cultureInfo: p.CultureInfo, fontFeatures: p.FontFeatures);
+
+    /// <summary>A coloured layout of text [start, end) of the current layout, laid out exactly like it. start must be a paragraph start.</summary>
+    public TextLayout WindowLayout(int start, int end)
+    {
+        _ = TextLayout;
+        start = Math.Clamp(start, 0, _drawText.Length);
+        end = Math.Clamp(end, start, _drawText.Length);
+        if (_windowLayout is not null && _windowKey == (_layoutVersion, start, end)) return _windowLayout;
+        _windowLayout?.Dispose();
+        _windowLayout = BuildColored(start, end);
+        _windowKey = (_layoutVersion, start, end);
+        return _windowLayout;
+    }
+
+    /// <summary>The whole text, coloured (for the minimap and tests). Built on demand and kept until the next layout.</summary>
+    public TextLayout ColoredTextLayout
+    {
+        get
+        {
+            var layout = TextLayout;
+            if (_drawnByPresenter) return layout;
+            return _coloredLayout ??= BuildColored(0, _drawText.Length, whole: true);
+        }
+    }
+
+    private TextLayout BuildColored(int start, int end, bool whole = false)
+    {
+        var text = start == 0 && end == _drawText.Length ? _drawText : _drawText[start..end];
+        var styles = new List<ValueSpan<TextRunProperties>>();
+        // First style that ends after start (the styles are sorted and disjoint).
+        int lo = 0, hi = _drawStyles.Length;
+        while (lo < hi) { var mid = (lo + hi) >>> 1; if (_drawStyles[mid].Start + _drawStyles[mid].Length <= start) lo = mid + 1; else hi = mid; }
+        for (var i = lo; i < _drawStyles.Length && _drawStyles[i].Start < end; i++)
+        {
+            var s = _drawStyles[i];
+            var a = Math.Max(s.Start, start); var b = Math.Min(s.Start + s.Length, end);
+            if (b > a) styles.Add(new(a - start, b - a, s.Value));
+        }
+        // The whole coloured text keeps its own run cache, so a minimap refresh after an edit re-shapes only from the edit.
+        return Tabbed(text, styles, visible: true, useCache: whole, unlimitedHeight: true, coloredCache: whole);
+    }
+
+    /// <summary>The top of each line of TextLayout, plus the total height at the end.</summary>
+    public double[] LineTops()
+    {
+        var lines = TextLayout.TextLines;
+        if (_lineTops is { } tops && tops.Length == lines.Count + 1) return tops;
+        tops = new double[lines.Count + 1];
+        for (var i = 0; i < lines.Count; i++) tops[i + 1] = tops[i] + lines[i].Height;
+        return _lineTops = tops;
+    }
+
+    /// <summary>Where RenderInternal draws the layout (TextPresenter offsets it only for Center/Bottom alignment).</summary>
+    public double LayoutTop
+    {
+        get
+        {
+            var height = TextLayout.Height;
+            if (Bounds.Height >= height) return 0;
+            return VerticalAlignment switch { Avalonia.Layout.VerticalAlignment.Center => (Bounds.Height - height) / 2, Avalonia.Layout.VerticalAlignment.Bottom => Bounds.Height - height, _ => 0 };
+        }
+    }
+
+    static readonly FieldInfo CaretBlinkField = typeof(TextPresenter).GetField("_caretBlink", BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("TextPresenter._caretBlink is missing.");
+    static readonly MethodInfo CaretPointsMethod = typeof(TextPresenter).GetMethod("GetCaretPoints", BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("TextPresenter.GetCaretPoints is missing.");
+
+    /// <summary>The caret line as TextPresenter.Render draws it, or null while it is hidden (blink off, selection).</summary>
+    public (Point Top, Point Bottom, IImmutableBrush Brush)? CaretLine()
+    {
+        if (SelectionStart != SelectionEnd || CaretBlinkField.GetValue(this) is not true) return null;
+        var brush = CaretBrush?.ToImmutable();
+        if (brush is null)
+        {
+            // Same fallback as TextPresenter.Render: the inverted background, else opaque black (not a theme colour).
+            if ((Background as ISolidColorBrush)?.Color is { } c) brush = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(new Color(255, (byte)~c.R, (byte)~c.G, (byte)~c.B));
+            else brush = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(0xFF000000);
+        }
+        var (a, b) = ((Point, Point))CaretPointsMethod.Invoke(this, null)!;
+        return (a, b, brush);
     }
 
     // Item 70: a tab character is TabSize spaces wide (the gear's tab size). Same text, styles and wrapping as the
@@ -473,11 +619,12 @@ public sealed class MarkdownTextPresenter : TextPresenter
         }
     }
 
-    private TextLayout Tabbed(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles)
+    private TextLayout Tabbed(string text, IReadOnlyList<ValueSpan<TextRunProperties>>? styles, bool visible = true, bool useCache = true, bool unlimitedHeight = false, bool coloredCache = false)
     {
         var (maxWidth, maxHeight) = LayoutMaxSize();
+        if (unlimitedHeight) maxHeight = double.PositiveInfinity;
         var tabWidth = TabWidth;
-        var cache = PrepareRunCache(text, styles, tabbed: true, tabWidth);
+        var cache = useCache ? PrepareRunCache(coloredCache ? _coloredCache : _mainCache, text, styles, tabbed: true, tabWidth) : null;
         // One default-properties object while the font and foreground stay the same, so cached runs and new runs share it.
         var propsKey = (FontFamily, FontStyle, FontWeight, FontStretch, FontSize, Foreground, FontFeatures);
         if (_tabProps is null || !Equals(propsKey, _tabPropsKey))
@@ -486,7 +633,13 @@ public sealed class MarkdownTextPresenter : TextPresenter
                 foregroundBrush: Foreground, fontFeatures: FontFeatures);
             _tabPropsKey = propsKey;
         }
-        var props = _tabProps;
+        TextRunProperties props = _tabProps;
+        if (!visible)
+        {
+            var hiddenKey = (propsKey, tabWidth);
+            if (_hiddenDefault is null || !Equals(hiddenKey, _hiddenDefaultKey)) { _hiddenDefault = Hidden(_tabProps); _hiddenDefaultKey = hiddenKey; }
+            props = _hiddenDefault;
+        }
         var paragraph = new TabParagraph(FlowDirection, TextAlignment, TextWrapping, LineHeight, LetterSpacing, props, tabWidth);
         return new TextLayout(new TabSource(text, props, styles), paragraph, TextTrimming.None, maxWidth, maxHeight, 0, cache);
     }

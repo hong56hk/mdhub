@@ -43,6 +43,8 @@ internal static class LargeDocPerfTests
             "a document with tabs gets the same syntax styling as one without (" + string.Join(", ", tabbed) + ")");
         OwnSourceMatchesStock(Check, wrap: false);
         OwnSourceMatchesStock(Check, wrap: true);
+        VisibleLayerDrawsLikeThePresenter(Check, wrap: false);
+        VisibleLayerDrawsLikeThePresenter(Check, wrap: true);
         CacheMatchesFreshLayout(Check, wrap: false);
         CacheMatchesFreshLayout(Check, wrap: true);
         Console.WriteLine("All large-document performance tests passed.");
@@ -139,6 +141,7 @@ internal static class LargeDocPerfTests
                 try
                 {
                     var a = Signature(presenter); var b = Signature(fresh);
+                    Check(Signature(presenter.TextLayout).SequenceEqual(Signature(fresh.TextLayout)), "after " + name + " the brushless layout matches a fresh one (" + label + ")");
                     var diff = Enumerable.Range(0, Math.Min(a.Count, b.Count)).FirstOrDefault(i => a[i] != b[i], -1);
                     Check(a.Count == b.Count && diff < 0,
                         "after " + name + " the cached layout matches a fresh one (" + label + ", lines " + a.Count + "/" + b.Count
@@ -196,6 +199,7 @@ internal static class LargeDocPerfTests
         List<string> Build(bool stock)
         {
             MarkdownTextPresenter.UseStockStyledSource = stock;
+            MarkdownTextPresenter.DrawAllText = stock;
             var document = new NoteDocument { Path = "source.md" };
             document.Editor.Text = text;
             document.Editor.TextWrapping = wrap ? Avalonia.Media.TextWrapping.Wrap : Avalonia.Media.TextWrapping.NoWrap;
@@ -207,7 +211,7 @@ internal static class LargeDocPerfTests
                 window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
                 return Signature(document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single());
             }
-            finally { window.Close(); MarkdownTextPresenter.UseStockStyledSource = false; }
+            finally { window.Close(); MarkdownTextPresenter.UseStockStyledSource = false; MarkdownTextPresenter.DrawAllText = false; }
         }
         var stock = Build(true); var own = Build(false);
         var diff = Enumerable.Range(0, Math.Min(stock.Count, own.Count)).FirstOrDefault(i => stock[i] != own[i], -1);
@@ -215,14 +219,86 @@ internal static class LargeDocPerfTests
             + own.Count + "/" + stock.Count + (diff >= 0 ? ", first difference at line " + diff + ": " + own[diff] + " vs " + stock[diff] : "") + ")");
     }
 
+    // Item 133: the presenter's own layout has no brushes and VisibleTextLayer draws the lines in view. The editor must
+    // look exactly as when the presenter drew all the text itself, at the top, scrolled, with a selection, after typing.
+    static void VisibleLayerDrawsLikeThePresenter(Action<bool, string> Check, bool wrap)
+    {
+        var label = wrap ? "wrap on" : "wrap off";
+        var text = GenerateMarkdown(40 * 1024, tabs: true);
+        Avalonia.Media.Imaging.RenderTargetBitmap Shot(bool all, Action<TextBox, ScrollViewer, Window> setup, out (int, int) drawn, out int lines)
+        {
+            MarkdownTextPresenter.DrawAllText = all;
+            var document = new NoteDocument { Path = "layer.md" };
+            document.Editor.Text = text;
+            document.Editor.TextWrapping = wrap ? Avalonia.Media.TextWrapping.Wrap : Avalonia.Media.TextWrapping.NoWrap;
+            document.Refresh();
+            var view = new TextEditor(); view.ShowDocument(document);
+            var window = new Window { Content = view, Width = 700, Height = 500 };
+            try
+            {
+                window.Show(); window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); window.UpdateLayout();
+                var scroll = document.Editor.GetVisualDescendants().OfType<ScrollViewer>().First();
+                setup(document.Editor, scroll, window);
+                for (var i = 0; i < 3; i++) { window.UpdateLayout(); Dispatcher.UIThread.RunJobs(); }
+                var layer = document.Editor.GetVisualDescendants().OfType<VisibleTextLayer>().Single();
+                var presenter = document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single();
+                var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(700, 500));
+                bitmap.Render(window);
+                drawn = layer.DrawnRange;
+                lines = presenter.TextLayout.TextLines.Count;
+                return bitmap;
+            }
+            finally { window.Close(); MarkdownTextPresenter.DrawAllText = false; }
+        }
+        static byte[] Pixels(Avalonia.Media.Imaging.RenderTargetBitmap b)
+        {
+            var bytes = new byte[b.PixelSize.Width * b.PixelSize.Height * 4];
+            var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(bytes.Length);
+            try
+            {
+                b.CopyPixels(new PixelRect(b.PixelSize), buffer, bytes.Length, b.PixelSize.Width * 4);
+                System.Runtime.InteropServices.Marshal.Copy(buffer, bytes, 0, bytes.Length);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
+            return bytes;
+        }
+        void Compare(string name, Action<TextBox, ScrollViewer, Window> setup)
+        {
+            using var before = Shot(true, setup, out _, out _);
+            using var after = Shot(false, setup, out var drawn, out var lines);
+            var a = Pixels(before); var b = Pixels(after);
+            var differing = 0;
+            for (var i = 0; i < a.Length; i += 4)
+                if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2]) differing++;
+            var inked = 0;
+            for (var i = 0; i < b.Length; i += 4) if (b[i] != b[0] || b[i + 1] != b[1] || b[i + 2] != b[2]) inked++;
+            Check(differing == 0 && inked > 1000, "the editor looks the same drawing only the visible lines: " + name + " (" + label
+                + ", differing pixels " + differing + ", text pixels " + inked + ", drew chars " + drawn.Item1 + ".." + drawn.Item2 + " of " + text.Length + ", " + lines + " lines)");
+            Check(drawn.Item2 - drawn.Item1 < text.Length / 4, "only a window of the text is drawn: " + name + " (" + label + ")");
+        }
+        Compare("at the top", (_, _, _) => { });
+        Compare("scrolled to the middle", (_, scroll, _) => scroll.Offset = new Vector(0, scroll.Extent.Height / 2));
+        Compare("scrolled to the end", (_, scroll, _) => scroll.Offset = new Vector(0, scroll.Extent.Height));
+        Compare("with a selection", (editor, scroll, _) => { scroll.Offset = new Vector(0, scroll.Extent.Height / 3); editor.SelectionStart = text.Length / 3; editor.SelectionEnd = text.Length / 3 + 400; });
+        Compare("after an edit", (editor, scroll, _) => { scroll.Offset = new Vector(0, scroll.Extent.Height / 2); editor.Text = editor.Text!.Insert(editor.Text.Length / 2, "**new** `text`\n\tmore"); });
+        Compare("after scrolling far in two steps", (_, scroll, window) =>
+        {
+            scroll.Offset = new Vector(0, scroll.Extent.Height / 4);
+            window.UpdateLayout(); Dispatcher.UIThread.RunJobs();
+            scroll.Offset = new Vector(0, scroll.Extent.Height * 3 / 4);
+        });
+    }
+
     // One string per text line: position, width and every run's length, style and glyphs.
-    static List<string> Signature(MarkdownTextPresenter presenter)
+    static List<string> Signature(MarkdownTextPresenter presenter) => Signature(presenter.ColoredTextLayout);
+
+    static List<string> Signature(Avalonia.Media.TextFormatting.TextLayout layout, int skip = 0, int take = int.MaxValue, int shift = 0)
     {
         var result = new List<string>();
-        foreach (var line in presenter.TextLayout.TextLines)
+        foreach (var line in layout.TextLines.Skip(skip).Take(take))
         {
             var sb = new StringBuilder();
-            sb.Append(line.FirstTextSourceIndex).Append('+').Append(line.Length).Append(" w=").Append(Math.Round(line.WidthIncludingTrailingWhitespace, 2));
+            sb.Append(line.FirstTextSourceIndex + shift).Append('+').Append(line.Length).Append(" w=").Append(Math.Round(line.WidthIncludingTrailingWhitespace, 2));
             foreach (var run in line.TextRuns)
             {
                 sb.Append(" [").Append(run.Length);
@@ -249,7 +325,7 @@ internal static class LargeDocPerfTests
             var at = text.IndexOf(marker, last, StringComparison.Ordinal);
             if (at < 0) { result.Add(marker + ":missing"); continue; }
             var index = at + 1;
-            var layout = presenter.TextLayout;
+            var layout = presenter.ColoredTextLayout;
             var line = layout.TextLines[layout.GetLineIndexFromCharacterIndex(index, false)];
             var position = line.FirstTextSourceIndex;
             var found = marker + ":none";

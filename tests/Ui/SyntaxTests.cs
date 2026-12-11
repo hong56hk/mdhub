@@ -208,7 +208,7 @@ internal static class SyntaxTests
         var presenter = editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single();
         TextRunProperties? RunAt(int index)
         {
-            var line = presenter.TextLayout.TextLines[presenter.TextLayout.GetLineIndexFromCharacterIndex(index, false)];
+            var line = presenter.ColoredTextLayout.TextLines[presenter.ColoredTextLayout.GetLineIndexFromCharacterIndex(index, false)];
             var pos = line.FirstTextSourceIndex;
             foreach (var run in line.TextRuns) { if (index >= pos && index < pos + run.Length) return run.Properties; pos += run.Length; }
             return null;

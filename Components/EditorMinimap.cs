@@ -164,7 +164,7 @@ public sealed class EditorMinimap : Control
             context.FillRectangle(ThemeService.Brush("EditorTextBackground"), new Rect(Bounds.Size));
             using (context.PushClip(new Rect(Bounds.Size)))
             using (context.PushTransform(Matrix.CreateScale(0.16, Scale)))
-                _presenter.TextLayout.Draw(context, new Point(8, 0));
+                (_presenter is MarkdownTextPresenter markdown ? markdown.ColoredTextLayout : _presenter.TextLayout).Draw(context, new Point(8, 0));
         }
         _snapshot = bitmap;
     }

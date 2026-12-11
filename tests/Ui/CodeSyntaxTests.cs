@@ -79,12 +79,12 @@ internal static class CodeSyntaxTests
             var presenter = document.Editor.GetVisualDescendants().OfType<MarkdownTextPresenter>().Single();
             Avalonia.Media.TextFormatting.TextRunProperties? RunAt(int index)
             {
-                var line = presenter.TextLayout.TextLines[presenter.TextLayout.GetLineIndexFromCharacterIndex(index, false)];
+                var line = presenter.ColoredTextLayout.TextLines[presenter.ColoredTextLayout.GetLineIndexFromCharacterIndex(index, false)];
                 var position = line.FirstTextSourceIndex;
                 foreach (var run in line.TextRuns) { if (index >= position && index < position + run.Length) return run.Properties; position += run.Length; }
                 return null;
             }
-            Color? FirstColor() => (presenter.TextLayout.TextLines[0].TextRuns.First(r => r.Text.Length > 0).Properties?.ForegroundBrush as ISolidColorBrush)?.Color;
+            Color? FirstColor() => (presenter.ColoredTextLayout.TextLines[0].TextRuns.First(r => r.Text.Length > 0).Properties?.ForegroundBrush as ISolidColorBrush)?.Color;
             foreach (var theme in new[] { AppTheme.Dark, AppTheme.Light })
             {
                 ThemeService.Apply(theme, persist: false); Layout();
