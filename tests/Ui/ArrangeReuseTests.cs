@@ -104,7 +104,7 @@ internal static class ArrangeReuseTests
 
             Color? ColorAt(int index)
             {
-                var layout = presenter.TextLayout;
+                var layout = presenter.ColoredTextLayout;
                 var line = layout.TextLines[layout.GetLineIndexFromCharacterIndex(index, false)];
                 var position = line.FirstTextSourceIndex;
                 foreach (var run in line.TextRuns)
@@ -239,7 +239,7 @@ internal static class ArrangeReuseTests
             {
                 var index = (editor.Text ?? "").IndexOf("Heading", StringComparison.Ordinal);
                 if (index < 0) return null;
-                var layout = presenter.TextLayout;
+                var layout = presenter.ColoredTextLayout;
                 var line = layout.TextLines[layout.GetLineIndexFromCharacterIndex(index, false)];
                 var position = line.FirstTextSourceIndex;
                 foreach (var run in line.TextRuns)

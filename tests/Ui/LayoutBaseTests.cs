@@ -109,7 +109,7 @@ internal static class LayoutBaseTests
             // Highlighting styles are still applied.
             TextRunProperties? RunAt(int index)
             {
-                var line = presenter.TextLayout.TextLines[presenter.TextLayout.GetLineIndexFromCharacterIndex(index, false)];
+                var line = presenter.ColoredTextLayout.TextLines[presenter.ColoredTextLayout.GetLineIndexFromCharacterIndex(index, false)];
                 var position = line.FirstTextSourceIndex;
                 foreach (var run in line.TextRuns)
                 {

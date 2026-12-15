@@ -112,7 +112,7 @@ internal static class SelInvalidateTests
 
             Color? ColorAt(int index)
             {
-                var layout = presenter.TextLayout;
+                var layout = presenter.ColoredTextLayout;
                 var line = layout.TextLines[layout.GetLineIndexFromCharacterIndex(index, false)];
                 var position = line.FirstTextSourceIndex;
                 foreach (var run in line.TextRuns)
