@@ -47,10 +47,15 @@ public partial class MainView
         {
             document.Refresh();
             if (document.IsDirty) _sessionNote = null;
-            foreach (var pane in _panes.Where(p => p.Active == document)) pane.MdEditor.ScheduleRefresh();
-            if (_active == document) { UpdateStatus(); ScheduleOutline(); }
+            // Item 129: Avalonia posts the TextChanged for the initial load after this handler is attached. That
+            // notification carries the text the document was loaded with, so it is not an edit: scheduling the
+            // typing debounce for it cancelled the immediate RefreshNow of the tab switch and left the preview and
+            // the status-bar counts stale for 450 ms after every open or new tab.
             var textChanged = document.Editor.Text != searchedText;
             searchedText = document.Editor.Text;
+            if (textChanged)
+                foreach (var pane in _panes.Where(p => p.Active == document)) pane.MdEditor.ScheduleRefresh();
+            if (_active == document) { UpdateStatus(); ScheduleOutline(); }
             if (textChanged && GlobalSearch.IsVisible && !_busy) GlobalSearch.Schedule();
         };
         document.Editor.PropertyChanged += (_, e) =>
