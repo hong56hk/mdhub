@@ -168,6 +168,9 @@ internal static class SelectionTests
             Check(ratio >= 4.5, $"{theme}: selected text stays readable ({ratio:0.0}:1)");
         }
         ThemeService.Apply(AppTheme.Dark, persist: false); Pump();
+        // Item 129: a theme change re-renders the preview, which replaces the PreviewSelection (see "re-rendering the
+        // preview drops the stale selection" below); keep using the current one, as after the re-render below.
+        selection = G<PreviewSelection>("Selection");
 
         // Editor-selection highlight splits runs: the copy keeps inline-code formatting.
         doc.Editor.SelectionStart = source.IndexOf("code`", StringComparison.Ordinal) + 1; doc.Editor.SelectionEnd = doc.Editor.SelectionStart + 2;
@@ -193,7 +196,9 @@ internal static class SelectionTests
         // Re-rendering resets the selection; Edit > Copy routes to the preview when it has focus.
         SelectAll();
         doc.Editor.Text = source + "\nmore\n";
-        for (var i = 0; i < 6; i++) Pump();
+        // Item 129: typing re-renders after the 450 ms preview debounce (item 124); wait for it with a bounded poll.
+        var rerenderDeadline = DateTime.UtcNow.AddSeconds(5);
+        do Pump(); while ((G<bool>("HasPreviewSelection") || G<PreviewSelection>("Selection") == selection) && DateTime.UtcNow < rerenderDeadline);
         Check(!G<bool>("HasPreviewSelection") && G<PreviewSelection>("Selection") != selection, "re-rendering the preview drops the stale selection");
         selection = G<PreviewSelection>("Selection");
         Settle();
