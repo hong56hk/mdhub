@@ -154,6 +154,10 @@ internal static class WorkspaceSearchTests
             foreach (var (mine, theirs) in new[] { ("GlobalMatchCase", "MatchCaseToggle"), ("GlobalWholeWord", "WholeWordToggle"), ("GlobalRegex", "RegexToggle"), ("GlobalPreserveCase", "PreserveCaseToggle"), ("GlobalReplaceSelected", "ReplaceButton"), ("GlobalReplaceAll", "ReplaceAllButton") })
             {
                 FindIn<Control>(findBar, theirs).IsEnabled = FindIn<Control>(search, mine).IsEnabled; Pump();
+                // Item 129: the global search can still update its own Replace buttons on a later dispatcher pass (a search
+                // finishing re-runs UpdateButtons), so keep mirroring its IsEnabled until the looks settle, with a bounded poll.
+                var lookDeadline = DateTime.UtcNow.AddSeconds(5);
+                while (Look(FindIn<Control>(search, mine)) != Look(FindIn<Control>(findBar, theirs)) && DateTime.UtcNow < lookDeadline) { FindIn<Control>(findBar, theirs).IsEnabled = FindIn<Control>(search, mine).IsEnabled; Pump(); }
                 Check(Look(FindIn<Control>(search, mine)) == Look(FindIn<Control>(findBar, theirs)), $"{mine} looks like find bar {theirs} ({Look(FindIn<Control>(search, mine))} vs {Look(FindIn<Control>(findBar, theirs))})");
             }
             var refreshButton = FindIn<Button>(search, "GlobalRefresh");
