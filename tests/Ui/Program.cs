@@ -313,6 +313,7 @@ ClickMenu("_Close Tab");
 
 tabs.SelectedItem = first;
 ClickMenu("_Close Tab");
+WaitForDialog(() => window.OwnedWindows.Count == 1);
 Require(window.OwnedWindows.Count == 1, "Closing an unsaved tab opens its confirmation dialog");
 ClickDialog("Cancel");
 Require(tabs.Items.Contains(first) && first.IsDirty, "Cancel preserves the unsaved tab");
@@ -1919,6 +1920,13 @@ void ClickContext(string path, string menuName)
     Pump();
 }
 
+// Item 129: the unsaved-close prompt is shown from an async close, so it may appear after the menu click's
+// dispatcher jobs; wait for it with a bounded poll instead of checking once.
+void WaitForDialog(Func<bool> condition)
+{
+    var deadline = DateTime.UtcNow.AddSeconds(10);
+    while (!condition() && DateTime.UtcNow < deadline) Pump();
+}
 void WaitFor(Func<bool> condition)
 {
     var deadline = DateTime.UtcNow.AddSeconds(10);
