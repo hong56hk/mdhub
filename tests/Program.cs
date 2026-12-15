@@ -300,6 +300,53 @@ try
         && ImageAssets.MarkdownLink("a(1).png") == "![a(1)](.assets/a%281%29.png)", "Image link is relative with forward slashes and encoded spaces");
     Require(ImageAssets.IsImageFile("x.PNG") && !ImageAssets.IsImageFile("x.txt"), "Only image files are pasted as images");
     {
+        var pdf = Path.Combine(root, "sub", "my report.pdf");
+        Require(PdfNotes.PathFor(pdf) == Path.Combine(root, "sub", ".assets", "my report.notes.md"), "PDF notes live at .assets/<stem>.notes.md beside the PDF");
+        Require(PdfNotes.PageLink(pdf, 3) == "[p. 3](../my%20report.pdf#page=3)", "the page link is relative to the notes file and encodes spaces");
+        Require(PdfNotes.Quote("hello") == "> hello" && PdfNotes.Quote("a\nb\r\nc") == "> a b c", "a notes quote is a single line after whitespace is normalized");
+        Require(PdfNotes.ApplyAppend("", "hello", pdf, 1) == "\n> hello\n[p. 1](../my%20report.pdf#page=1)\n", "an empty notes file gets a blank line, the quote and the page link");
+        Require(PdfNotes.ApplyAppend("kept", "hello", pdf, 2) == "kept\n\n> hello\n[p. 2](../my%20report.pdf#page=2)\n", "appending after existing text leaves a blank line before the quote");
+        Require(PdfNotes.ApplyAppend("kept\n", "a\nb", pdf, 1, "\n") == "kept\n\n> a b\n[p. 1](../my%20report.pdf#page=1)\n", "a multi-line selection is quoted as one line, then the page link");
+        Require(PdfText.NormalizeForNotes("Most\n \nimportant") == "Most important"
+            && PdfText.NormalizeForNotes("a\r\n\t b  ") == "a b"
+            && PdfText.NormalizeForNotes("x\u2028y\u2029z") == "x y z", "CR/LF, line/paragraph separators and whitespace runs collapse, then trim");
+        Require(PdfText.NormalizeForNotes("中 文") == "中文" && PdfText.NormalizeForNotes("ひら\nがな") == "ひらがな"
+            && PdfText.NormalizeForNotes("カタ カナ") == "カタカナ", "spaces and breaks between Han, Hiragana and Katakana are dropped");
+        Require(PdfText.NormalizeForNotes("안녕 하세요") == "안녕 하세요" && PdfText.NormalizeForNotes("안녕\n하세요") == "안녕 하세요",
+            "Hangul keeps a space between words when the source had whitespace or a line break");
+        Require(PdfText.NormalizeForNotes("中文 English") == "中文 English", "a space between CJK and Latin is kept");
+        static PdfText.Glyph G(char ch, double top, double bottom, double font = 18) => new(ch, top, bottom, font);
+        PdfText.Glyph[] most = [G('M', 79, 92), G('o', 82, 92), G('s', 82, 92), G('t', 79, 92), G(' ', 92, 92),
+            G('i', 79, 92), G('m', 82, 92), G('p', 82, 96), G('o', 82, 92), G('r', 82, 92), G('t', 79, 92), G('a', 82, 92), G('n', 82, 92), G('t', 79, 92)];
+        Require(PdfText.FromGlyphs(most) == "Most important", "glyphs on one visual line assemble without a break at the space");
+        PdfText.Glyph[] twoLines = [G('M', 79, 92), G('o', 82, 92), G('s', 82, 92), G('t', 79, 92), G('\r', 92, 92, 1), G('\n', 92, 92, 1),
+            G('i', 101, 114), G('m', 104, 114), G('p', 104, 118), G('o', 104, 114), G('r', 104, 114), G('t', 101, 114), G('a', 104, 114), G('n', 104, 114), G('t', 101, 114)];
+        Require(PdfText.FromGlyphs(twoLines) == "Most\nimportant", "a real line break is kept in the assembled text for copy");
+        static string Word(string s, int i) { var g = s.Select(c => new PdfText.Glyph(c, 0, 10, 12)).ToArray(); var r = PdfText.WordRange(g, i); return r is { } x ? s[x.From..(x.To + 1)] : ""; }
+        static bool NoWord(string s, int i) => PdfText.WordRange(s.Select(c => new PdfText.Glyph(c, 0, 10, 12)).ToArray(), i) is null;
+        var sample = "don't well-known hello, world";
+        Require(Word(sample, sample.IndexOf('n')) == "don't" && Word(sample, sample.IndexOf('\'')) == "don't", "an apostrophe between letters is part of the word");
+        Require(Word(sample, sample.IndexOf("known", StringComparison.Ordinal)) == "well-known", "a hyphen between letters is part of the word");
+        Require(Word(sample, sample.IndexOf("hello", StringComparison.Ordinal)) == "hello" && Word(sample, sample.IndexOf(',')) == ",", "punctuation is excluded from the word and selected alone");
+        Require(NoWord(sample, sample.IndexOf(' ')), "whitespace is not a word");
+        Require(Word("don\u2019t", 3) == "don\u2019t", "a typographic apostrophe between letters is part of the word");
+        Require(Word("\u4e2d\u6587\u6d4b\u8bd5", 1) == "\u4e2d\u6587\u6d4b\u8bd5" && Word("\u6f22\u5b57\u304b\u306a", 0) == "\u6f22\u5b57" && Word("\u6f22\u5b57\u304b\u306a", 2) == "\u304b\u306a",
+            "CJK with no spaces selects a run of the same script");
+        Require(Word("hello\u4e2d\u6587", 0) == "hello" && Word("hello\u4e2d\u6587", 5) == "\u4e2d\u6587", "Latin and Han runs stay separate");
+        Require(Word("\uc548\ub155\ud558\uc138\uc694", 2) == "\uc548\ub155\ud558\uc138\uc694", "a Hangul run is one word");
+        Require(PdfText.LineRange(twoLines, 1) is { } lineA && twoLines[lineA.From].Char == 'M' && twoLines[lineA.To].Char == 't'
+            && PdfText.LineRange(twoLines, 8) is { } lineB && twoLines[lineB.From].Char == 'i' && twoLines[lineB.To].Char == 't',
+            "LineRange covers one visual line and stops at a real break");
+        var notes = Path.Combine(root, "sub", ".assets", "my report.notes.md");
+        Require(PdfNotes.TryParsePageLink("../my%20report.pdf#page=3", notes, out var resolved, out var page)
+            && page == 3 && resolved == Path.GetFullPath(pdf), "a relative #page=N link resolves from the notes file and decodes spaces");
+        Require(PdfNotes.TryParsePageLink("../my%20report.pdf#page=0", notes, out _, out var zero) && zero == 0, "page 0 parses so the viewer can clamp it");
+        Require(!PdfNotes.TryParsePageLink("https://example.com", notes, out _, out _) && !PdfNotes.TryParsePageLink("../note.md#page=1", notes, out _, out _), "non-PDF or fragment-less hrefs are ignored");
+        var md = "[p. 2](../my%20report.pdf#page=2)";
+        Require(PdfNotes.MarkdownHrefAt(md, 1) == "../my%20report.pdf#page=2" && PdfNotes.MarkdownHrefAt(md, md.Length - 2) == "../my%20report.pdf#page=2"
+            && PdfNotes.MarkdownHrefAt("before " + md + " after", 0) is null, "MarkdownHrefAt returns the destination for clicks on the label or the URL");
+    }
+    {
         string Spans(FindResult r) => string.Join(",", r.Matches.Select(m => $"{m.Start}:{m.Length}"));
         var sample = "Cat cat CAT concat cat_x";
         Require(Spans(FindReplace.FindAll(sample, "cat", new())) == "0:3,4:3,8:3,15:3,19:3", "Find is case-insensitive by default");

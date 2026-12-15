@@ -44,7 +44,7 @@ internal static class EditorColorsTests
             {
                 presenter.InvalidateMeasure(); w.UpdateLayout(); Pump();
                 var at = source.IndexOf(needle, StringComparison.Ordinal);
-                foreach (var line in presenter.TextLayout.TextLines)
+                foreach (var line in presenter.ColoredTextLayout.TextLines)
                 {
                     var pos = line.FirstTextSourceIndex;
                     foreach (var run in line.TextRuns)

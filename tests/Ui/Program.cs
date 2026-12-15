@@ -19,6 +19,9 @@ if (args.Contains("--reopentab-only")) { ReopenTabTests.Run(); return; }
 if (args.Contains("--multicaret-only")) { MultiCaretTests.Run(); return; }
 if (args.Contains("--tabreorder-only")) { TabReorderTests.Run(); return; }
 if (args.Contains("--code-syntax-only")) { CodeSyntaxTests.Run(); return; }
+if (args.Contains("--arrangereuse-only")) { try { ArrangeReuseTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--measurereuse-only")) { try { MeasureReuseTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--minimapdebounce-only")) { try { MinimapDebounceTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
 if (args.Contains("--minimap-only")) { MinimapTests.Run(); return; }
 if (args.Contains("--scrollpastend-only")) { ScrollPastEndTests.Run(); return; }
 if (args.Contains("--disabled-buttons-only")) { DisabledButtonTests.Run(); return; }
@@ -33,6 +36,13 @@ if (args.Contains("--newfile-only")) { NewFileDialogTests.Run(); return; }
 if (args.Contains("--reveal-only")) { RevealTests.Run(); return; }
 if (args.Contains("--menu-only")) { MenuTests.Run(); return; }
 if (args.Contains("--outline-only")) { DocumentOutlineTests.Run(); return; }
+if (args.Contains("--largeperf-only")) { try { LargeDocPerfTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--selinvalidate-only")) { try { SelInvalidateTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--layoutbase-only")) { try { LayoutBaseTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--gutterviewport-only")) { try { GutterViewportTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--previewdiff-only")) { try { PreviewDiffTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--previewdebounce-only")) { try { PreviewDebounceTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
+if (args.Contains("--previewhidden-only")) { try { PreviewHiddenTests.Run(); } catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; } return; }
 if (args.Contains("--previewtoggle-only")) { PreviewToggleTests.Run(); return; }
 if (args.Contains("--createtarget-only")) { CreateTargetTests.Run(); return; }
 if (args.Contains("--searchindent-only")) { SearchIndentTests.Run(); return; }
@@ -56,6 +66,7 @@ if (args.Contains("--movetabsingle-only")) { MoveTabSingleTests.Run(); return; }
 if (args.Contains("--movetabkeys-only")) { MoveTabKeysTests.Run(); return; }
 if (args.Contains("--tabs-only")) { TabSettingsTests.Run(); return; }
 if (args.Contains("--fileicons-only")) { FileIconTests.Run(); return; }
+if (args.Contains("--fileicon-preview")) { FileIconPreview.Write(args.SkipWhile(a => a != "--fileicon-preview").Skip(1).First()); return; }
 if (args.Contains("--multiselect-only")) { MultiSelectTests.Run(); return; }
 if (args.Contains("--gears-only")) { GearsTests.Run(); return; }
 if (args.Contains("--export-only")) { ExportTests.Run(); return; }
@@ -70,6 +81,9 @@ if (args.Contains("--theme-only")) { ThemeTests.Run(); return; }
 if (args.Contains("--recent-only")) { RecentTests.Run(); return; }
 if (args.Contains("--l10n-only")) { LocalizationTests.Run(); return; }
 if (args.Contains("--selection-only")) { SelectionTests.Run(); return; }
+if (args.Contains("--linkcursor-only")) { LinkCursorTests.Run(); return; }
+if (args.Contains("--linkfollow-only")) { LinkFollowTests.Run(); return; }
+if (args.Contains("--jsonindent-only")) { JsonIndentTests.Run(); return; }
 if (args.Contains("--quickopen-only")) { QuickOpenTests.Run(); return; }
 if (args.Contains("--syntax-only")) { SyntaxTests.Run(); return; }
 if (args.Contains("--explorerkeys-only")) { ExplorerShortcutTests.Run(); return; }
@@ -79,10 +93,20 @@ if (args.Contains("--explorerrefresh-only")) { ExplorerRefreshTests.Run(); retur
 if (args.Contains("--menupadding-only")) { MenuPaddingTests.Run(); return; }
 if (args.Contains("--menuopen-only")) { MenuOpenPathTests.Run(); return; }
 if (args.Contains("--about-only")) { AboutTests.Run(); return; }
+if (args.Contains("--report-only")) { ReportTests.Run(); return; }
 if (args.Contains("--sidebar-only")) { SidebarPersistTests.Run(); return; }
 if (args.Contains("--longtext-only")) { LongTextLayoutTests.Run(); return; }
 if (args.Contains("--imagezoom-only")) { ImageZoomTests.Run(); return; }
 if (args.Contains("--imageview-only")) { ImageViewTests.Run(); return; }
+if (args.Contains("--pdfview-only")) { PdfViewTests.Run(); return; }
+if (args.Contains("--pdfselect-only")) { PdfSelectTests.Run(); return; }
+if (args.Contains("--pdftoolbar-only")) { PdfToolbarTests.Run(); return; }
+if (args.Contains("--pdfnotes-only")) { PdfNotesTests.Run(); return; }
+if (args.Contains("--pdfpagelink-only")) { PdfPageLinkTests.Run(); return; }
+if (args.Contains("--pdflayout-only")) { PdfLayoutTests.Run(); return; }
+if (args.Contains("--pdfword-only")) { PdfWordTests.Run(); return; }
+if (args.Contains("--pdfcursor-only")) { PdfCursorTests.Run(); return; }
+if (args.Contains("--imagecursor-only")) { ImageCursorTests.Run(); return; }
 if (args.Contains("--search-bench")) { SearchBench.Run(args); return; }
 if (args.Contains("--search-only")) { SearchSpeedTests.Run(); WorkspaceSearchTests.Run(); SearchClickTests.Run(); return; }
 if (args.Contains("--shortcuts-only")) { ShortcutTests.Run(); return; }
@@ -289,6 +313,7 @@ ClickMenu("_Close Tab");
 
 tabs.SelectedItem = first;
 ClickMenu("_Close Tab");
+WaitForDialog(() => window.OwnedWindows.Count == 1);
 Require(window.OwnedWindows.Count == 1, "Closing an unsaved tab opens its confirmation dialog");
 ClickDialog("Cancel");
 Require(tabs.Items.Contains(first) && first.IsDirty, "Cancel preserves the unsaved tab");
@@ -1321,7 +1346,7 @@ finally
     var sdlg = sw.OwnedWindows.Single();
     var rows = sdlg.GetVisualDescendants().OfType<Grid>().Where(g => g.Classes.Contains("shortcut-row")).ToList();
     var areas = sdlg.GetVisualDescendants().OfType<TextBlock>().Where(b => b.Classes.Contains("shortcut-area")).Select(b => b.Text).ToList();
-    Require(sdlg.Title == "Shortcuts" && rows.Count == Mdhub.Services.Shortcuts.All.Count && areas.SequenceEqual(["File", "Edit", "View", "Find", "Zoom", "Editor", "Image"]),
+    Require(sdlg.Title == "Shortcuts" && rows.Count == Mdhub.Services.Shortcuts.All.Count && areas.SequenceEqual(["File", "Edit", "View", "Find", "Zoom", "Editor", "Image", "PDF"]),
         "The Shortcut dialog lists every shortcut grouped by area");
     var saveRow = rows.First(r => Equals(r.Tag, "file.saveAs"));
     Require(saveRow.Children.OfType<TextBlock>().Where(b => b.Name != "ShortcutCustomMark").Select(b => b.Text).SequenceEqual(["Save as", "Ctrl+Shift+S"]), "Dialog rows show the label and the gesture");
@@ -1895,6 +1920,13 @@ void ClickContext(string path, string menuName)
     Pump();
 }
 
+// Item 129: the unsaved-close prompt is shown from an async close, so it may appear after the menu click's
+// dispatcher jobs; wait for it with a bounded poll instead of checking once.
+void WaitForDialog(Func<bool> condition)
+{
+    var deadline = DateTime.UtcNow.AddSeconds(10);
+    while (!condition() && DateTime.UtcNow < deadline) Pump();
+}
 void WaitFor(Func<bool> condition)
 {
     var deadline = DateTime.UtcNow.AddSeconds(10);

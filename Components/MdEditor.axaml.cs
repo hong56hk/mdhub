@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
@@ -13,36 +14,53 @@ namespace Mdhub.Components;
 // The existing formatted Markdown pane; source editing remains in TextEditor.
 public partial class MdEditor : UserControl
 {
-    private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    // Item 124: typing-driven refreshes wait for idle; DispatcherTimer would be flushed by typetext RunJobs.
+    internal const int TypingDebounceMilliseconds = 450;
+    private System.Threading.Timer? _previewTimer;
+    private long _lastTypingTs;
+    private bool _promptRefresh;
     private NoteDocument? _active;
     private long _previewVersion;
+    private bool _previewUiStale;
+    private bool _forceFullRebuild = true;
+    internal int PreviewUiRebuilds { get; private set; }
+    internal int PreviewFullRebuilds { get; private set; }
+    internal int PreviewIncrementalApplies { get; private set; }
     public event Action<TextStatistics>? StatisticsChanged;
     public event Action<string>? MessageChanged;
     public MdEditor()
     {
         InitializeComponent();
-        _previewTimer.Tick += async (_, _) => { _previewTimer.Stop(); await RefreshPreviewAsync(); };
         DetachedFromVisualTree += (_, _) => Stop();
-        AttachedToVisualTree += (_, _) => ScheduleRefresh();
+        AttachedToVisualTree += (_, _) => RefreshNow();
         _selectionTimer.Tick += (_, _) => { _selectionTimer.Stop(); ApplyHighlight(scroll: true); };
         PreviewContent.LayoutUpdated += (_, _) => PreviewBlockHighlights.InvalidateVisual();
         PreviewContent.DoubleTapped += OnPreviewDoubleTapped;
         InitSelection();
         // Item 35: typography changes apply live to the open preview.
         PreviewContent.Spacing = Mdhub.Services.PreviewSettings.Current.ParagraphSpacing;
-        AttachedToVisualTree += (_, _) => { Mdhub.Services.PreviewSettings.Changed += OnPreviewSettingsChanged; Mdhub.Services.EditorBehavior.Changed += OnPreviewSettingsChanged; };
-        DetachedFromVisualTree += (_, _) => { Mdhub.Services.PreviewSettings.Changed -= OnPreviewSettingsChanged; Mdhub.Services.EditorBehavior.Changed -= OnPreviewSettingsChanged; };
+        AttachedToVisualTree += (_, _) => { Mdhub.Services.PreviewSettings.Changed += OnPreviewSettingsChanged; Mdhub.Services.EditorBehavior.Changed += OnPreviewSettingsChanged; Mdhub.Services.ThemeService.Changed += OnThemeChanged; };
+        DetachedFromVisualTree += (_, _) => { Mdhub.Services.PreviewSettings.Changed -= OnPreviewSettingsChanged; Mdhub.Services.EditorBehavior.Changed -= OnPreviewSettingsChanged; Mdhub.Services.ThemeService.Changed -= OnThemeChanged; };
+        // Item 117: skip the preview UI rebuild while hidden; refresh when shown if the text (or typography) changed.
+        PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty && IsVisible) RefreshPreviewIfStale(); };
     }
     internal int SettingsRefreshes { get; private set; }
     private void OnPreviewSettingsChanged()
     {
         PreviewContent.Spacing = Mdhub.Services.PreviewSettings.Current.ParagraphSpacing;
         SettingsRefreshes++;
-        if (_active is not null) { ++_previewVersion; _previewTimer.Stop(); _ = RefreshPreviewAsync(); }
+        _forceFullRebuild = true;
+        if (_active is not null) RefreshNow();
+    }
+    private void OnThemeChanged(Mdhub.Services.AppTheme _)
+    {
+        _forceFullRebuild = true;
+        if (_active is not null) RefreshNow();
     }
     public void ShowDocument(NoteDocument? document)
     {
         CancelPreviewEdit();
+        _forceFullRebuild = true;
         if (_active?.Editor is { } old) old.PropertyChanged -= OnEditorPropertyChanged;
         _active = document;
         if (document is null)
@@ -57,7 +75,7 @@ public partial class MdEditor : UserControl
             return;
         }
         document.Editor.PropertyChanged += OnEditorPropertyChanged;
-        ScheduleRefresh();
+        RefreshNow();
     }
 
     // ---- Selection highlight: the editor selection is mirrored in the preview (debounced). ----
@@ -147,7 +165,7 @@ public partial class MdEditor : UserControl
     public void CenterPreviewOnLine(int caret)
     {
         _pendingCenter = null;
-        if (_render is not { } render || _active?.Editor is not { } editor || editor.Text != render.Map.Source) { _pendingCenter = caret; ScheduleRefresh(); return; }
+        if (_render is not { } render || _active?.Editor is not { } editor || editor.Text != render.Map.Source) { _pendingCenter = caret; RefreshNow(); return; }
         var source = render.Map.Source;
         var (start, end) = CaretLine.At(source, caret);
         var id = render.Map.BlockForLine(start, end);
@@ -292,54 +310,145 @@ public partial class MdEditor : UserControl
         return null;
     }
     private string Report(string message) { MessageChanged?.Invoke(message); return message; }
-    public void Stop() { ++_previewVersion; _previewTimer.Stop(); }
+    public void Stop()
+    {
+        ++_previewVersion;
+        CancelTypingTimer(dispose: true);
+    }
+
+    // Typing-driven: restart the idle timer and drop any in-flight parse so it cannot apply mid-burst.
     public void ScheduleRefresh()
     {
         ++_previewVersion;
-        _previewTimer.Stop();
-        _previewTimer.Start();
+        _lastTypingTs = Stopwatch.GetTimestamp();
+        ArmTypingTimer();
     }
+
+    // File open, tab switch, show preview, theme/typography, and other non-typing refreshes apply immediately.
+    public void RefreshNow()
+    {
+        if (_active is null) return;
+        ++_previewVersion;
+        CancelTypingTimer(dispose: false);
+        _promptRefresh = true;
+        _ = RefreshPreviewAsync();
+    }
+
+    void ArmTypingTimer()
+    {
+        _previewTimer ??= new System.Threading.Timer(_ => Dispatcher.UIThread.Post(FlushTypingRefresh), null, Timeout.Infinite, Timeout.Infinite);
+        _previewTimer.Change(TypingDebounceMilliseconds, Timeout.Infinite);
+    }
+
+    void CancelTypingTimer(bool dispose)
+    {
+        if (_previewTimer is null) return;
+        _previewTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        if (!dispose) return;
+        _previewTimer.Dispose();
+        _previewTimer = null;
+    }
+
+    void FlushTypingRefresh()
+    {
+        if (_active is null) return;
+        if (IdleMilliseconds() < TypingDebounceMilliseconds) { ArmTypingTimer(); return; }
+        _promptRefresh = false;
+        _ = RefreshPreviewAsync();
+    }
+
+    double IdleMilliseconds() => (Stopwatch.GetTimestamp() - _lastTypingTs) * 1000.0 / Stopwatch.Frequency;
+
+    // Rebuild immediately when the preview is shown again and the last hidden pass (or a typography change) left it stale.
+    internal void RefreshPreviewIfStale()
+    {
+        if (_active is not { } document) return;
+        if (!_previewUiStale && _render is { } render && document.Text == render.Map.Source) return;
+        RefreshNow();
+    }
+
     private async Task RefreshPreviewAsync()
     {
         if (_active is not { } document) return;
         var version = _previewVersion;
+        var prompt = _promptRefresh;
+        _promptRefresh = false;
         var text = document.Text;
         try
         {
+            // Item 117: keep off-thread word/character counts while hidden, but skip parse and the UI rebuild.
+            if (!IsVisible)
+            {
+                _previewUiStale = true;
+                var hiddenStats = await Task.Run(() => TextStatistics.Count(text));
+                if (version != _previewVersion || document != _active) return;
+                if (!prompt && IdleMilliseconds() < TypingDebounceMilliseconds) { ArmTypingTimer(); return; }
+                StatisticsChanged?.Invoke(hiddenStats);
+                return;
+            }
+
             var result = await Task.Run(() => (Stats: TextStatistics.Count(text),
                 Markdown: document.IsMarkdown ? MarkdownPreview.Parse(text) : null));
+            // A newer keystroke or explicit refresh makes this parse stale; do not apply it.
             if (version != _previewVersion || document != _active) return;
+            // Never Children.Clear / RenderMapped mid-burst: postpone until idle if a key landed during the parse.
+            if (!prompt && IdleMilliseconds() < TypingDebounceMilliseconds) { ArmTypingTimer(); return; }
             if (IsEditingPreview && text != _render?.Map.Source) CancelPreviewEdit(); // source changed elsewhere
             else if (IsEditingPreview) return; // nothing changed: keep the overlay over the current render
             StatisticsChanged?.Invoke(result.Stats);
             ClearHighlight();
-            _render = null;
-            PreviewContent.Children.Clear();
             if (text.Length == 0)
             {
+                _render = null;
+                PreviewContent.Children.Clear();
                 var placeholder = new TextBlock { Foreground = Mdhub.Services.ThemeService.Brush("PreviewPlaceholderForeground"), Margin = new Thickness(0, 12) };
                 // Follows a language switch while it is shown (resolved from the app resources once attached).
                 placeholder.Bind(TextBlock.TextProperty, placeholder.GetResourceObservable("PreviewPlaceholder"));
                 PreviewContent.Children.Add(placeholder);
+                PreviewFullRebuilds++;
             }
             else if (document.IsHtml && Mdhub.Services.EditorBehavior.Current.HtmlFormatting)
             {
+                _render = null;
+                PreviewContent.Children.Clear();
                 var control = HtmlPreview.Render(text, document.Path is { } htmlPath ? Path.GetDirectoryName(htmlPath) : null);
                 _render = new PreviewRender(new PreviewSourceMap(text));
                 _render.Controls.Add(control);
                 _render.Blocks[_render.Map.AddBlock(0, text.Length)] = control;
                 PreviewContent.Children.Add(control);
+                PreviewFullRebuilds++;
             }
             else if (result.Markdown is not null)
             {
-                _render = MarkdownPreview.RenderMapped(result.Markdown, text, document.Path is { } notePath ? Path.GetDirectoryName(notePath) : null,
-                    Path.GetExtension(document.Path ?? document.UntitledName).Equals(".md", StringComparison.OrdinalIgnoreCase));
-                foreach (var control in _render.Controls) PreviewContent.Children.Add(control);
+                var baseDir = document.Path is { } notePath ? Path.GetDirectoryName(notePath) : null;
+                var styleInline = Path.GetExtension(document.Path ?? document.UntitledName).Equals(".md", StringComparison.OrdinalIgnoreCase);
+                var force = _forceFullRebuild || _render is not { TopLevels.Count: > 0 };
+                _forceFullRebuild = false;
+                if (!force && MarkdownPreview.TryApplyMapped(_render!, PreviewContent.Children, result.Markdown, text, baseDir, styleInline, out var updated))
+                {
+                    _render = updated;
+                    PreviewIncrementalApplies++;
+                }
+                else
+                {
+                    _render = MarkdownPreview.RenderMapped(result.Markdown, text, baseDir, styleInline);
+                    PreviewContent.Children.Clear();
+                    foreach (var control in _render.Controls) PreviewContent.Children.Add(control);
+                    PreviewFullRebuilds++;
+                }
             }
-            else PreviewContent.Children.Add(new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = Mdhub.Services.PreviewSettings.Current.BodySize });
+            else
+            {
+                _render = null;
+                PreviewContent.Children.Clear();
+                PreviewContent.Children.Add(new SelectableTextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = Mdhub.Services.PreviewSettings.Current.BodySize });
+                PreviewFullRebuilds++;
+            }
             ResetSelection();
             ApplyHighlight(scroll: false);
             if (_pendingCenter is { } pending && _render is not null) CenterPreviewOnLine(pending);
+            _previewUiStale = false;
+            PreviewUiRebuilds++;
         }
         catch (Exception ex)
         {

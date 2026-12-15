@@ -334,6 +334,9 @@ public partial class ImageViewer : UserControl
     public const double RightDragThreshold = 4;
     private bool _rightDrag, _rightMoved, _suppressMenu, _lastPressRight;
     public bool IsRightPanning => _rightDrag && _rightMoved;
+    // Item 110/114: left-drag pan, or a right-drag past the 4 px threshold.
+    public bool IsPanning => _drag == Drag.Pan && (!_rightDrag || _rightMoved);
+    public Cursor? CurrentCursor => Surface.Cursor;
     private void OnContextRequested(object? sender, ContextRequestedEventArgs e)
     {
         if (_suppressMenu || IsRightPanning) { e.Handled = true; _suppressMenu = false; }
@@ -387,15 +390,14 @@ public partial class ImageViewer : UserControl
         UpdateCursor();
     }
 
-    // Avalonia has no grab/grabbing cursors: an open hand while the hand tool is ready, the move cursor while dragging.
+    // Item 114: while panning (left-drag with the Hand tool, or right-drag past 4 px) use StandardCursorType.Hand.
+    // The Hand and Rotate tools keep their rest cursors; a Rotate left-drag stays Cross.
     private void UpdateCursor() => Surface.Cursor = new Cursor(CursorType);
-    public StandardCursorType CursorType => _drag switch
-    {
-        Drag.Pan when _rightDrag && !_rightMoved => EffectiveTool switch { ImageTool.Hand => StandardCursorType.Hand, _ => StandardCursorType.Cross },
-        Drag.Pan => StandardCursorType.SizeAll,
-        Drag.Rotate => StandardCursorType.Cross,
-        _ => EffectiveTool switch { ImageTool.Hand => StandardCursorType.Hand, _ => StandardCursorType.Cross }
-    };
+    public StandardCursorType CursorType =>
+        IsPanning ? StandardCursorType.Hand
+        : _drag == Drag.Rotate ? StandardCursorType.Cross
+        : EffectiveTool == ImageTool.Hand ? StandardCursorType.Hand
+        : StandardCursorType.Cross;
 
     private void Arrange()
     {

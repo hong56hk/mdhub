@@ -53,6 +53,8 @@
                 TextAlignment="{TemplateBinding TextAlignment}" LineHeight="{TemplateBinding LineHeight}"
                 LetterSpacing="{TemplateBinding LetterSpacing}"
                 HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                <!-- Item 133: draws the text of the lines in view; the presenter's own layout has no brushes. -->
+                <c:VisibleTextLayer />
               </Panel>
             </c:ScrollPastEnd>
           </ScrollViewer>

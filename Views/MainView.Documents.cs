@@ -47,10 +47,15 @@ public partial class MainView
         {
             document.Refresh();
             if (document.IsDirty) _sessionNote = null;
-            foreach (var pane in _panes.Where(p => p.Active == document)) pane.MdEditor.ScheduleRefresh();
-            if (_active == document) { UpdateStatus(); ScheduleOutline(); }
+            // Item 129: Avalonia posts the TextChanged for the initial load after this handler is attached. That
+            // notification carries the text the document was loaded with, so it is not an edit: scheduling the
+            // typing debounce for it cancelled the immediate RefreshNow of the tab switch and left the preview and
+            // the status-bar counts stale for 450 ms after every open or new tab.
             var textChanged = document.Editor.Text != searchedText;
             searchedText = document.Editor.Text;
+            if (textChanged)
+                foreach (var pane in _panes.Where(p => p.Active == document)) pane.MdEditor.ScheduleRefresh();
+            if (_active == document) { UpdateStatus(); ScheduleOutline(); }
             if (textChanged && GlobalSearch.IsVisible && !_busy) GlobalSearch.Schedule();
         };
         document.Editor.PropertyChanged += (_, e) =>
@@ -59,6 +64,7 @@ public partial class MainView
                 UpdateCaretStatus();
         };
         if (document.IsReadOnlyText) document.Editor.IsReadOnly = true;
+        AttachLinkFollow(document);
     }
 
     private async Task OpenAsync()
@@ -98,6 +104,15 @@ public partial class MainView
             if (recent) RecentService.AddFile(path);
             return;
         }
+        if (kind == SupportedFileKind.Pdf)
+        {
+            var pdf = await Task.Run(() => PdfDocument.Open(path));
+            var pdfDocument = new NoteDocument { Path = path, Pdf = pdf };
+            _documents.Add(pdfDocument);
+            FileTabs.SelectedDocument = pdfDocument;
+            if (recent) RecentService.AddFile(path);
+            return;
+        }
         if (!await ConfirmLargeAsync(path)) return;
         (string Text, System.Text.Encoding Encoding) loaded;
         try { loaded = await TextFileStore.ReadAsync(path); }
@@ -116,6 +131,7 @@ public partial class MainView
     private async Task<bool> SaveAsync(NoteDocument document, bool saveAs)
     {
         if (document.IsImage) { UpdateStatus(Loc.T("ImagesViewOnly")); return true; }
+        if (document.IsPdf) { UpdateStatus(Loc.T("PdfViewOnly")); return true; }
         if (document.IsBinary || document.IsReadOnlyText) return true;
         var path = document.Path;
         if (saveAs || path is null)
@@ -150,7 +166,7 @@ public partial class MainView
         RefreshPaneDocuments();
         UpdateStatus(Loc.F("Saved", path));
         if (GlobalSearch.IsVisible) GlobalSearch.Schedule();
-        MdEditor.ScheduleRefresh();
+        MdEditor.RefreshNow();
         await FlushRecoveryAsync();
         if (isNewPath && FolderExplorer.Contains(path)) await FolderExplorer.RevealCreatedAsync(path);
         return true;
